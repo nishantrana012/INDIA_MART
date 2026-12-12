@@ -1,0 +1,21 @@
+{
+  "Nav": {
+    "dashboard": "Dashboard",
+    "listings": "Property Listings",
+    "analysis": "AI Analysis & Safety",
+    "compare": "Property Comparison",
+    "financials": "Financial Analysis",
+    "agreements": "Agreement Analyser",
+    "commute": "Commute Planner",
+    "visits": "Weekend Visit Planner",
+    "chat": "AI Chat Assistant",
+    "console": "Team Console",
+    "signOut": "Sign Out"
+  },
+  "Common": {
+    "budget": "Budget",
+    "talkToHuman": "Talk to a Human",
+    "helpful": "Helpful",
+    "notHelpful": "Not helpful"
+  }
+}

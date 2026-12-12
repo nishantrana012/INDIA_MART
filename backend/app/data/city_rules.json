@@ -1,0 +1,106 @@
+{
+  "bengaluru": {
+    "state": "Karnataka",
+    "typical_deposit_months": [4, 6],
+    "max_recommended_deposit_months": 6,
+    "tenancy_act": "Karnataka Rent Act / Model Tenancy guidelines",
+    "stamp_duty_note": "11-month residential agreements typically use ₹100–₹500 e-stamp paper; leases >= 12 months require mandatory Sub-Registrar registration.",
+    "localities": {
+      "hsr layout": {"typical_2bhk_rent": [28000, 42000], "water_note": "Check Cauvery vs tanker water charges"},
+      "indiranagar": {"typical_2bhk_rent": [35000, 55000], "water_note": "Verify parking and society maintenance"},
+      "whitefield": {"typical_2bhk_rent": [26000, 42000], "water_note": "Check borewell/tanker surcharge during summer"},
+      "bellandur": {"typical_2bhk_rent": [28000, 44000], "water_note": "Check lake-zone flooding & ORR traffic exit"}
+    },
+    "commute_fares": {
+      "metro_per_km": 3.5,
+      "bus_flat_day": 70,
+      "auto_per_km": 18,
+      "cab_per_km": 24,
+      "two_wheeler_per_km": 4
+    }
+  },
+  "mumbai": {
+    "state": "Maharashtra",
+    "typical_deposit_months": [3, 6],
+    "max_recommended_deposit_months": 6,
+    "tenancy_act": "Maharashtra Rent Control Act / Leave and License",
+    "stamp_duty_note": "Leave and License agreements require e-registration (approx 0.25% of total rent + deposit component + registration fee).",
+    "commute_fares": {
+      "metro_per_km": 3.0,
+      "bus_flat_day": 50,
+      "auto_per_km": 16,
+      "cab_per_km": 23,
+      "two_wheeler_per_km": 4
+    }
+  },
+  "pune": {
+    "state": "Maharashtra",
+    "typical_deposit_months": [2, 4],
+    "max_recommended_deposit_months": 4,
+    "tenancy_act": "Maharashtra Rent Control Act / Leave and License",
+    "stamp_duty_note": "Leave and License e-registration is standard across Pune (0.25% stamp duty + ₹1,000 registration).",
+    "commute_fares": {
+      "metro_per_km": 2.5,
+      "bus_flat_day": 50,
+      "auto_per_km": 17,
+      "cab_per_km": 21,
+      "two_wheeler_per_km": 3.5
+    }
+  },
+  "hyderabad": {
+    "state": "Telangana",
+    "typical_deposit_months": [2, 3],
+    "max_recommended_deposit_months": 3,
+    "tenancy_act": "Telangana Buildings (Lease, Rent and Eviction) Control Act",
+    "stamp_duty_note": "11-month leases normally executed on ₹100–₹200 non-judicial stamp paper; leases >= 12 months must be registered.",
+    "commute_fares": {
+      "metro_per_km": 3.0,
+      "bus_flat_day": 60,
+      "auto_per_km": 16,
+      "cab_per_km": 20,
+      "two_wheeler_per_km": 3.5
+    }
+  },
+  "chennai": {
+    "state": "Tamil Nadu",
+    "typical_deposit_months": [3, 6],
+    "max_recommended_deposit_months": 6,
+    "tenancy_act": "Tamil Nadu Regulation of Rights and Responsibilities of Landlords and Tenants Act (TNRRRLT)",
+    "stamp_duty_note": "Registration on the TNRRRLT portal within 90 days is mandatory in Tamil Nadu regardless of lease duration.",
+    "commute_fares": {
+      "metro_per_km": 3.0,
+      "bus_flat_day": 45,
+      "auto_per_km": 18,
+      "cab_per_km": 21,
+      "two_wheeler_per_km": 3.5
+    }
+  },
+  "delhi": {
+    "state": "Delhi NCR",
+    "typical_deposit_months": [1, 2],
+    "max_recommended_deposit_months": 2,
+    "tenancy_act": "Delhi Rent Control Act / UP & Haryana Tenancy Rules (NCR)",
+    "stamp_duty_note": "11-month notarized lease on ₹100 e-stamp is common; leases >= 12 months require Sub-Registrar registration.",
+    "commute_fares": {
+      "metro_per_km": 2.8,
+      "bus_flat_day": 50,
+      "auto_per_km": 14,
+      "cab_per_km": 20,
+      "two_wheeler_per_km": 3.5
+    }
+  },
+  "default": {
+    "state": "India (General)",
+    "typical_deposit_months": [2, 4],
+    "max_recommended_deposit_months": 6,
+    "tenancy_act": "Registration Act, 1908 (Section 17) & State Rent Control rules",
+    "stamp_duty_note": "11-month residential agreements avoid mandatory Registration Act Section 17 registration in most states, while >= 12 month leases require Sub-Registrar registration.",
+    "commute_fares": {
+      "metro_per_km": 3.0,
+      "bus_flat_day": 55,
+      "auto_per_km": 17,
+      "cab_per_km": 22,
+      "two_wheeler_per_km": 3.5
+    }
+  }
+}

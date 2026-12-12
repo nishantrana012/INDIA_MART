@@ -1,0 +1,20 @@
+services:
+  - type: web
+    name: flathunt-ai-backend
+    runtime: python
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /api/health
+    envVars:
+      - key: ENVIRONMENT
+        value: production
+      - key: ANTHROPIC_API_KEY
+        sync: false
+      - key: GOOGLE_MAPS_API_KEY
+        sync: false
+      - key: DATABASE_URL
+        sync: false
+      - key: FLATHUNT_AUTH_SECRET
+        generateValue: true
+      - key: CORS_ORIGINS
+        sync: false
