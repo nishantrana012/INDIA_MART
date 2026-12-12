@@ -39,6 +39,12 @@ export function LocaleProvider({ children }: { children: React.ReactNode }) {
     };
   }, []);
 
+  useEffect(() => {
+    if (typeof document !== "undefined") {
+      document.documentElement.lang = locale;
+    }
+  }, [locale]);
+
   const setLocale = (next: SupportedLocale) => {
     setLocaleState(next);
     if (typeof window !== "undefined") {

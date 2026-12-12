@@ -4,6 +4,7 @@ from sqlalchemy.orm import Session
 from app.agents.agreement_reader import analyse_agreement
 from app.agents.claude_client import call_claude_text, call_claude_with_tools, has_claude_key, wrap_untrusted_data
 from app.agents.visit_planner_agent import plan_weekend_visits
+from app.config import load_settings
 from app.models.models import (
     ApprovalRecord,
     BrokerMessage,
@@ -11,9 +12,11 @@ from app.models.models import (
     Property,
     RentalAgreement,
     SupportTicket,
+    User,
     UserPreference,
 )
 from app.services.analysis_service import log_activity, parse_indian_amount, property_to_dict
+from app.services.pii_service import decrypt_sensitive_text
 from app.tools.commute_tools import calculate_commute
 from app.tools.financial_tools import calculate_rental_cost
 from app.tools.text_similarity import detect_duplicate_listings
@@ -87,11 +90,35 @@ def _deterministic_template_message(
             "mode": "deterministic_template",
         }
 
-    if lang != "English":
-        fallback_used = True
-        fallback_notice = f"Automatic translation to {lang} is unavailable without ANTHROPIC_API_KEY; showing English draft instead."
-
     if scenario == "negotiate_agreement":
+        if lang == "Hindi":
+            return {
+                "draft_text": (
+                    f"नमस्ते {name}, {title} का एग्रीमेंट ड्राफ्ट भेजने के लिए धन्यवाद। हमें फ्लैट पसंद है, साइन करने से पहले 4 बदलाव चाहते हैं:\n"
+                    "1) लॉक-इन और नोटिस: लॉक-इन 6 महीने और उसके बाद 1 महीने का म्यूचुअल नोटिस रखा जाए।\n"
+                    "2) किराया: शुरुआती 11 महीने के दौरान किराया स्थिर रहे (रिन्यूअल पर ही बदलाव)।\n"
+                    "3) पेंटिंग कटौती: पेंटिंग चार्ज फिक्स्ड महीनों की जगह वास्तविक बिल (अधिकतम 1 माह) तक सीमित हो।\n"
+                    "4) मेंटेनेंस व मरम्मत: मासिक मेंटेनेंस की सटीक राशि और मालिक द्वारा बड़ी मरम्मत स्पष्ट की जाए।"
+                ),
+                "language": lang,
+                "fallback_used": False,
+                "fallback_notice": None,
+                "mode": "deterministic_template",
+            }
+        if lang == "Kannada":
+            return {
+                "draft_text": (
+                    f"ನಮಸ್ಕಾರ {name}, {title} ಬಾಡಿಗೆ ಒಪ್ಪಂದದ ಕರಡು ಕಳುಹಿಸಿದ್ದಕ್ಕೆ ಧನ್ಯವಾದಗಳು. ಸಹಿ ಮಾಡುವ ಮೊದಲು 4 ಸ್ಪಷ್ಟನೆಗಳನ್ನು ಕೇಳುತ್ತಿದ್ದೇವೆ:\n"
+                    "1) ಲಾಕ್-ಇನ್ ಮತ್ತು ನೋಟಿಸ್: ಲಾಕ್-ಇನ್ 6 ತಿಂಗಳಿಗೆ ಸೀಮಿತಗೊಳಿಸಿ ನಂತರ 1 ತಿಂಗಳ ಪರಸ್ಪರ ನೋಟಿಸ್ ಇರಲಿ.\n"
+                    "2) ಬಾಡಿಗೆ ಹೆಚ್ಚಳ: 11 ತಿಂಗಳ ಅವಧಿಯಲ್ಲಿ ಬಾಡಿಗೆ ಸ್ಥಿರವಾಗಿರಲಿ.\n"
+                    "3) ಪೇಂಟಿಂಗ್ ಕಡಿತ: ನಿಜವಾದ ಬಿಲ್ ಆಧಾರದ ಮೇಲೆ (ಗರಿಷ್ಠ 1 ತಿಂಗಳ ಬಾಡಿಗೆ) ಮಾತ್ರ ಕಡಿತ ಇರಲಿ.\n"
+                    "4) ನಿರ್ವಹಣೆ: ನಿಖರವಾದ ಮಾಸಿಕ ನಿರ್ವಹಣೆ ಮೊತ್ತವನ್ನು ಒಪ್ಪಂದದಲ್ಲಿ ನಮೂದಿಸಿ."
+                ),
+                "language": lang,
+                "fallback_used": False,
+                "fallback_notice": None,
+                "mode": "deterministic_template",
+            }
         body = (
             f"Hi {name}, thank you for sending the draft agreement for {title}. We are interested in moving forward, and have 4 clarifications before signing:\n"
             "1) Lock-in & Notice: Can we keep lock-in to half the lease term with 1-month mutual notice afterwards?\n"
@@ -100,6 +127,30 @@ def _deterministic_template_message(
             "4) Maintenance & Repairs: Could you state the exact monthly maintenance charge in the agreement?"
         )
     elif scenario == "verify_owner":
+        if lang == "Hindi":
+            return {
+                "draft_text": (
+                    f"नमस्ते {name}, {title} देखने आने से पहले कृपया स्पष्ट करें: "
+                    "(1) क्या आप सीधे मालिक हैं या ब्रोकर? (2) मासिक मेंटेनेंस कितना है? "
+                    "(3) क्या कोई नियम/पाबंदी है, और क्या विज़िट के समय बिजली बिल और स्वामित्व दस्तावेज़ दिखाए जाएंगे?"
+                ),
+                "language": lang,
+                "fallback_used": False,
+                "fallback_notice": None,
+                "mode": "deterministic_template",
+            }
+        if lang == "Kannada":
+            return {
+                "draft_text": (
+                    f"ನಮಸ್ಕಾರ {name}, {title} ಭೇಟಿ ಮಾಡುವ ಮೊದಲು ದಯವಿಟ್ಟು ತಿಳಿಸಿ: "
+                    "(1) ನೀವು ನೇರ ಮಾಲೀಕರೇ ಅಥವಾ ಬ್ರೋಕರೇ? (2) ನಿಖರವಾದ ಮಾಸಿಕ ನಿರ್ವಹಣೆ ಎಷ್ಟು? "
+                    "(3) ಬಾಡಿಗೆದಾರರ ನಿಯಮಗಳಿವೆಯೇ ಮತ್ತು ಭೇಟಿಯ ಸಮಯದಲ್ಲಿ ವಿದ್ಯುತ್ ಬಿಲ್/ಮಾಲೀಕತ್ವದ ದಾಖಲೆಗಳನ್ನು ತೋರಿಸುತ್ತೀರಾ?"
+                ),
+                "language": lang,
+                "fallback_used": False,
+                "fallback_notice": None,
+                "mode": "deterministic_template",
+            }
         body = (
             f"Hi {name}, before scheduling a visit for {title}, could you please confirm: "
             "(1) Are you the direct owner or an agent? (2) What is the exact monthly maintenance? "
@@ -107,11 +158,35 @@ def _deterministic_template_message(
         )
     else:
         open_items = missing[:3] if missing else ["exact monthly maintenance", "lock-in and notice terms", "exact move-in date"]
+        if lang == "Hindi":
+            return {
+                "draft_text": (
+                    f"नमस्ते {name}, मुझे {title} में रुचि है। विज़िट से पहले कृपया बताएं: {', '.join(open_items)}। {custom_context or ''}"
+                ).strip(),
+                "language": lang,
+                "fallback_used": False,
+                "fallback_notice": None,
+                "mode": "deterministic_template",
+            }
+        if lang == "Kannada":
+            return {
+                "draft_text": (
+                    f"ನಮಸ್ಕಾರ {name}, ನನಗೆ {title} ಬಗ್ಗೆ ಆಸಕ್ತಿ ಇದೆ. ಭೇಟಿಯ ಮೊದಲು ದಯವಿಟ್ಟು ತಿಳಿಸಿ: {', '.join(open_items)}. {custom_context or ''}"
+                ).strip(),
+                "language": lang,
+                "fallback_used": False,
+                "fallback_notice": None,
+                "mode": "deterministic_template",
+            }
         body = (
             f"Hi {name}, I'm interested in {title} and planning a visit. "
             f"Before visiting, could you clarify: {', '.join(open_items)}? "
             f"{custom_context or ''}"
         ).strip()
+
+    if lang != "English":
+        fallback_used = True
+        fallback_notice = f"Automatic translation to {lang} is unavailable without ANTHROPIC_API_KEY; showing English draft instead."
 
     return {
         "draft_text": body,
@@ -390,7 +465,7 @@ def handle_chat_request(db: Session, user_id: int, message: str, language: str =
                         "financial_breakdown": d["financial_breakdown"],
                         "commute_summary": d["commute_summary"],
                     }
-                    for d in prop_dicts[:25]
+                    for d in prop_dicts[:250]
                 ],
             }
 
@@ -450,7 +525,9 @@ def handle_chat_request(db: Session, user_id: int, message: str, language: str =
             ag = q.filter(RentalAgreement.id == int(ag_id)).first() if ag_id else q.order_by(RentalAgreement.id.desc()).first()
             if not ag:
                 return {"error": "No uploaded rental agreement found for this user."}
-            ag_data = analyse_agreement(ag.raw_text, city="")
+            user_obj = db.query(User).filter(User.id == user_id).first()
+            decrypted_text = decrypt_sensitive_text(ag.raw_text, load_settings().auth_secret)
+            ag_data = analyse_agreement(decrypted_text, city=user_obj.destination_city if user_obj else "")
             cards.append(
                 {
                     "type": "agreement_analysis",
@@ -470,8 +547,8 @@ def handle_chat_request(db: Session, user_id: int, message: str, language: str =
             plan = plan_weekend_visits(
                 prop_dicts,
                 max_properties=limit,
-                office_lat=prefs.office_lat if prefs else None,
-                office_lng=prefs.office_lng if prefs else None,
+                start_lat=prefs.office_lat if prefs else None,
+                start_lng=prefs.office_lng if prefs else None,
             )
             cards.append({"type": "visit_plan", **plan})
             return plan
@@ -484,10 +561,47 @@ def handle_chat_request(db: Session, user_id: int, message: str, language: str =
             scenario = str(tool_input.get("scenario") or "clarify_open_questions")
             req_lang = _normalize_language(tool_input.get("language") or lang)
             meta = draft_broker_message_with_meta(scenario=scenario, prop=target, language=req_lang)
+            msg_row = BrokerMessage(
+                user_id=user_id,
+                property_id=target.id if target else None,
+                recipient_name=target.contact_name if target else "Owner / Broker",
+                recipient_phone=target.contact_phone if target else None,
+                direction="outbound",
+                channel="whatsapp",
+                scenario=scenario,
+                draft_text=meta["draft_text"],
+                language=meta["language"],
+                status="pending_approval",
+            )
+            db.add(msg_row)
+            db.flush()
+            appr = ApprovalRecord(
+                user_id=user_id,
+                action_type="send_broker_message",
+                property_id=target.id if target else None,
+                title=f"Approve {scenario.replace('_', ' ').title()} Message" + (f" [{target.code}]" if target else ""),
+                description=f"Outbound draft ({meta['language']}) awaits explicit tenant approval before dispatch.",
+                recommended_steps=[
+                    "Review wording and edit any details if needed.",
+                    "Confirm recipient contact and channel before approving.",
+                ],
+                payload={"message_id": msg_row.id, "draft_reply": meta["draft_text"], "channel": "whatsapp"},
+                decision="pending",
+            )
+            db.add(appr)
+            db.flush()
             requires_approval = True
+            approval_payload = {
+                "approval_id": appr.id,
+                "message_id": msg_row.id,
+                "title": appr.title,
+                "draft_reply": meta["draft_text"],
+            }
             cards.append(
                 {
                     "type": "message_draft",
+                    "approval_id": appr.id,
+                    "message_id": msg_row.id,
                     "recipient": target.contact_name if target else "Owner / Broker",
                     "draft_text": meta["draft_text"],
                     "language": meta["language"],
@@ -495,7 +609,7 @@ def handle_chat_request(db: Session, user_id: int, message: str, language: str =
                     "requires_approval": True,
                 }
             )
-            return meta
+            return {**meta, "approval_id": appr.id, "message_id": msg_row.id}
 
         if tool_name == "flag_payment_warning":
             if "Human-in-the-Loop Safety Gate" not in agents_invoked:
@@ -715,7 +829,9 @@ def handle_chat_request(db: Session, user_id: int, message: str, language: str =
                 .first()
             )
             if ag:
-                ag_data = analyse_agreement(ag.raw_text, city="")
+                user_obj = db.query(User).filter(User.id == user_id).first()
+                decrypted_text = decrypt_sensitive_text(ag.raw_text, load_settings().auth_secret)
+                ag_data = analyse_agreement(decrypted_text, city=user_obj.destination_city if user_obj else "")
                 cards.append(
                     {
                         "type": "agreement_analysis",
@@ -739,8 +855,8 @@ def handle_chat_request(db: Session, user_id: int, message: str, language: str =
             plan = plan_weekend_visits(
                 prop_dicts,
                 max_properties=6,
-                office_lat=prefs.office_lat if prefs else None,
-                office_lng=prefs.office_lng if prefs else None,
+                start_lat=prefs.office_lat if prefs else None,
+                start_lng=prefs.office_lng if prefs else None,
             )
             cards.append({"type": "visit_plan", **plan})
             reply = (
@@ -756,9 +872,46 @@ def handle_chat_request(db: Session, user_id: int, message: str, language: str =
             target_prop = next((by_code[c] for c in codes if c in by_code), None) or (all_props[0] if all_props else None)
             scenario = "verify_owner" if ("suspicious" in lower or "broker" in lower) else "clarify_open_questions"
             meta = draft_broker_message_with_meta(scenario, prop=target_prop, language=lang)
+            msg_row = BrokerMessage(
+                user_id=user_id,
+                property_id=target_prop.id if target_prop else None,
+                recipient_name=target_prop.contact_name if target_prop else "Owner / Broker",
+                recipient_phone=target_prop.contact_phone if target_prop else None,
+                direction="outbound",
+                channel="whatsapp",
+                scenario=scenario,
+                draft_text=meta["draft_text"],
+                language=meta["language"],
+                status="pending_approval",
+            )
+            db.add(msg_row)
+            db.flush()
+            appr = ApprovalRecord(
+                user_id=user_id,
+                action_type="send_broker_message",
+                property_id=target_prop.id if target_prop else None,
+                title=f"Approve {scenario.replace('_', ' ').title()} Message" + (f" [{target_prop.code}]" if target_prop else ""),
+                description=f"Outbound draft ({meta['language']}) awaits explicit tenant approval before dispatch.",
+                recommended_steps=[
+                    "Review wording and edit any details if needed.",
+                    "Confirm recipient contact and channel before approving.",
+                ],
+                payload={"message_id": msg_row.id, "draft_reply": meta["draft_text"], "channel": "whatsapp"},
+                decision="pending",
+            )
+            db.add(appr)
+            db.flush()
+            approval_payload = {
+                "approval_id": appr.id,
+                "message_id": msg_row.id,
+                "title": appr.title,
+                "draft_reply": meta["draft_text"],
+            }
             cards.append(
                 {
                     "type": "message_draft",
+                    "approval_id": appr.id,
+                    "message_id": msg_row.id,
                     "recipient": target_prop.contact_name if target_prop else "Owner / Broker",
                     "draft_text": meta["draft_text"],
                     "language": meta["language"],
@@ -768,7 +921,7 @@ def handle_chat_request(db: Session, user_id: int, message: str, language: str =
             )
             requires_approval = True
             reply = (
-                "I drafted a tenant-protective message below. You can edit or copy it — "
+                "I drafted a tenant-protective message below. You can edit, approve, or copy it — "
                 "**nothing is sent automatically without your explicit approval**."
                 + (f"\n\n_{meta['fallback_notice']}_" if meta.get("fallback_notice") else "")
             )

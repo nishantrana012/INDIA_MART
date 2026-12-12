@@ -27,6 +27,9 @@ class UpdatePreferencesRequest(BaseModel):
     office_lat: Optional[float] = None
     office_lng: Optional[float] = None
     lease_months: Optional[int] = Field(default=None, ge=1, le=60)
+    sharing_with: Optional[str] = None
+    tenant_type: Optional[str] = None
+    dietary_preference: Optional[str] = None
 
 
 class LoginRequest(BaseModel):
@@ -98,6 +101,11 @@ class FinanceCalculateRequest(BaseModel):
     painting_deduction_months: Optional[float] = None
     lock_in_months: Optional[int] = None
     lease_months: int = Field(default=11, ge=1, le=60)
+    monthly_utilities: Optional[float] = None
+    moving_cost: Optional[float] = None
+    monthly_commute_cost: Optional[float] = None
+    flatmate_count: int = Field(default=1, ge=1, le=6)
+    flatmate_joins_month: int = Field(default=1, ge=1, le=60)
 
 
 class AgreementAnalyseRequest(BaseModel):
@@ -109,9 +117,21 @@ class AgreementAnalyseRequest(BaseModel):
 
 class CommuteAnalyseRequest(BaseModel):
     property_ids: Optional[List[int]] = None
-    office_lat: float = 12.9784
-    office_lng: float = 77.6946
-    office_name: str = "Bagmane Constellation Business Park, East Bengaluru"
+    office_lat: Optional[float] = None
+    office_lng: Optional[float] = None
+    office_name: Optional[str] = None
+    include_road_geometry: bool = True
+
+
+class ShortlistToggleRequest(BaseModel):
+    is_shortlisted: bool
+
+
+class BulkWhatsAppParseRequest(BaseModel):
+    raw_text: str
+    source: str = "Broker WhatsApp"
+    city_hint: Optional[str] = None
+    save_directly: bool = True
 
 
 class VisitScheduleRequest(BaseModel):

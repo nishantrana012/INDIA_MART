@@ -16,6 +16,11 @@
     "budget": "बजट",
     "talkToHuman": "मानव विशेषज्ञ से बात करें",
     "helpful": "उपयोगी",
-    "notHelpful": "अनुपयोगी"
+    "notHelpful": "अनुपयोगी",
+    "platformTagline": "किरायेदार रीलोकेशन प्लेटफ़ॉर्म",
+    "uiLanguage": "भाषा चुनें",
+    "preferences": "प्राथमिकताएं और ऑफिस पिन",
+    "daysLeft": "दिन शेष",
+    "verifyingSession": "आपका FlatHunt AI सत्र सत्यापित हो रहा है..."
   }
 }

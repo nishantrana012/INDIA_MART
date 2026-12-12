@@ -1,7 +1,6 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
-import { useRouter } from "next/navigation";
 import { Building2, CheckCircle2, Download, LifeBuoy, Palette, ShieldCheck, Trash2, UserPlus, Users } from "lucide-react";
 import { useAuth } from "@/components/auth-provider";
 import { Badge } from "@/components/ui/badge";
@@ -42,8 +41,7 @@ interface SupportTicketRow {
 }
 
 export default function ConsolePage() {
-  const router = useRouter();
-  const { refreshUser } = useAuth();
+  const { refreshUser, logout } = useAuth();
   const [memberships, setMemberships] = useState<OrgMembership[]>([]);
   const [customers, setCustomers] = useState<CustomerQueueRow[]>([]);
   const [metrics, setMetrics] = useState<OrgMetrics | null>(null);
@@ -231,8 +229,18 @@ export default function ConsolePage() {
   };
 
   const handleDeleteMyAccount = async () => {
-    await apiFetch("/api/privacy/account", { method: "DELETE" });
-    router.replace("/login");
+    if (
+      typeof window !== "undefined" &&
+      !window.confirm("Permanently delete your FlatHunt AI account and all saved listings, agreements, and messages?")
+    ) {
+      return;
+    }
+    try {
+      await apiFetch("/api/privacy/account", { method: "DELETE" });
+      logout();
+    } catch (err) {
+      setStatusNotice(err instanceof Error ? err.message : "Failed to delete account.");
+    }
   };
 
   return (

@@ -1,4 +1,5 @@
 from typing import Any, Dict, List, Optional
+from app.services.city_rules import get_city_rules
 
 
 def analyse_listing(
@@ -15,6 +16,10 @@ def analyse_listing(
         "tenant_type": "Bachelor",
         "dietary_preference": "Non-vegetarian",
     }
+    city_name = prop.get("city") or prefs.get("destination_city") or ""
+    city_rule = get_city_rules(city_name)
+    typical_dep = city_rule.get("typical_deposit_months") or [2, 6]
+    high_dep_threshold = max(7, int(typical_dep[-1]) + 2) if isinstance(typical_dep, list) and typical_dep else 8
 
     warnings: List[str] = []
     missing_info: List[str] = []
@@ -79,9 +84,9 @@ def analyse_listing(
     deposit_months = prop.get("deposit_months")
     if deposit_months is None and rent and prop.get("deposit"):
         deposit_months = round(prop["deposit"] / rent, 1)
-    if deposit_months is not None and deposit_months >= 8:
+    if deposit_months is not None and deposit_months >= high_dep_threshold:
         warnings.append(
-            f"Excessive deposit warning: {deposit_months:.0f} months' rent (₹{prop.get('deposit', 0):,}) upfront far exceeds typical 4–6 month Bengaluru norms."
+            f"Excessive deposit warning: {deposit_months:.0f} months' rent (₹{prop.get('deposit', 0):,}) upfront far exceeds typical {typical_dep[0]}–{typical_dep[-1]} month {city_name or 'local'} norms."
         )
         suitability -= 22
         risk_points += 3
@@ -113,12 +118,28 @@ def analyse_listing(
         found_restrictions.append("Family preferred")
 
     if found_restrictions:
-        warnings.append(
-            f"Tenant restriction notice ({', '.join(found_restrictions)}): Not automatically excluded, "
-            "but confirm owner flexibility before spending time on a weekend visit."
-        )
-        suitability -= 16
-        risk_points += 1
+        tenant_type = str(prefs.get("tenant_type") or "Bachelor").lower()
+        diet_pref = str(prefs.get("dietary_preference") or "Non-vegetarian").lower()
+        conflicts: List[str] = []
+        if ("No bachelors" in found_restrictions or "Family preferred" in found_restrictions) and "family" not in tenant_type:
+            conflicts.append("tenant status (bachelor/flatmate)")
+        if "Veg only" in found_restrictions and "veg" in diet_pref and "non" not in diet_pref:
+            pass
+        elif "Veg only" in found_restrictions:
+            conflicts.append("dietary rule (Veg only)")
+
+        if conflicts:
+            warnings.append(
+                f"Tenant restriction notice ({', '.join(found_restrictions)}): Not automatically excluded, "
+                f"but conflicts with {', '.join(conflicts)} — confirm owner flexibility before spending time on a visit."
+            )
+            suitability -= 16
+            risk_points += 1
+        else:
+            warnings.append(
+                f"Tenant restriction notice ({', '.join(found_restrictions)}): Shown transparently for confirmation in writing."
+            )
+            suitability -= 4
 
     # 6. Duplicate & Broker-claiming-owner detection
     if duplicate_matches:
@@ -130,11 +151,24 @@ def analyse_listing(
         suitability -= 18
         risk_points += 2
 
+    if prop.get("web_detection_matches"):
+        warnings.append(
+            "Web image match warning: Photos also appear on other online portals/sites — verify unit photos via live video tour."
+        )
+        suitability -= 8
+        risk_points += 1
+
     if prop.get("contact_type") == "broker" and (
         "one owner flat" in desc_lower or "owner flat" in desc_lower or "claims owner" in (prop.get("contact_name") or "").lower()
     ):
         warnings.append(
-            "Broker credibility flag: Contact claims 'one owner flat' while demanding 1 month brokerage on WhatsApp."
+            "Broker credibility flag: Contact claims 'one owner flat' while demanding brokerage on WhatsApp."
+        )
+        suitability -= 12
+        risk_points += 2
+    elif prop.get("contact_type") == "owner" and (prop.get("brokerage") or 0) > 0:
+        warnings.append(
+            f"Disguised broker flag: Listed as direct owner but charges ₹{int(prop['brokerage']):,} brokerage."
         )
         suitability -= 12
         risk_points += 2
@@ -191,7 +225,7 @@ def analyse_listing(
         explanation = " ".join(warnings[:3])
     else:
         explanation = (
-            f"Clean {bhk or '2BHK'} option in {prop.get('locality') or 'East Bengaluru'} within ₹{int(budget):,} budget, "
+            f"Clean {bhk or '2BHK'} option in {prop.get('locality') or city_name or 'your target area'} within ₹{int(budget):,} budget, "
             "transparent deposit/maintenance terms, and manageable office commute."
         )
 

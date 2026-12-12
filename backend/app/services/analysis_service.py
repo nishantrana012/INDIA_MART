@@ -11,6 +11,7 @@ from app.models.models import (
     DuplicateGroup,
     FinancialBreakdown,
     Property,
+    User,
     UserPreference,
 )
 from app.tools.commute_tools import calculate_commute
@@ -79,7 +80,7 @@ KNOWN_LOCATIONS: Dict[str, str] = {
 
 
 def parse_indian_amount(raw: Any) -> Optional[int]:
-    if raw is None:
+    if raw is None or isinstance(raw, bool):
         return None
     if isinstance(raw, (int, float)):
         val = int(round(float(raw)))
@@ -87,7 +88,12 @@ def parse_indian_amount(raw: Any) -> Optional[int]:
     text = str(raw).strip().lower()
     if not text:
         return None
-    text = text.replace("₹", "").replace("rs.", "").replace("rs", "").replace("inr", "").strip()
+    text = re.sub(r"\b(?:rs\.?|inr)\b|₹", " ", text).strip()
+    if re.fullmatch(r"(?:0+(?:\.0+)?|zero|nil|none|free)", text):
+        return 0
+    cr_match = re.search(r"(\d+(?:\.\d+)?)\s*(?:crore|crores|cr)\b", text)
+    if cr_match:
+        return int(round(float(cr_match.group(1)) * 10000000))
     lakh_match = re.search(r"(\d+(?:\.\d+)?)\s*(?:lakh|lakhs|lac|lacs|l)\b", text)
     if lakh_match:
         return int(round(float(lakh_match.group(1)) * 100000))
@@ -290,6 +296,7 @@ def run_full_property_analysis(
     target_props = [p for p in all_props if property_ids is None or p.id in property_ids]
 
     prefs_obj = db.query(UserPreference).filter(UserPreference.user_id == user_id).first()
+    user_obj = db.query(User).filter(User.id == user_id).first()
     lease_months = prefs_obj.lease_months if prefs_obj and prefs_obj.lease_months else 11
     prefs = (
         {
@@ -299,6 +306,9 @@ def run_full_property_analysis(
             "office_lng": prefs_obj.office_lng,
             "office_location": prefs_obj.office_location,
             "tenant_type": prefs_obj.tenant_type,
+            "dietary_preference": prefs_obj.dietary_preference,
+            "sharing_with": prefs_obj.sharing_with,
+            "destination_city": user_obj.destination_city if user_obj else "",
             "lease_months": lease_months,
         }
         if prefs_obj
@@ -309,6 +319,9 @@ def run_full_property_analysis(
             "office_lng": None,
             "office_location": "",
             "tenant_type": "Working Professional",
+            "dietary_preference": "Non-vegetarian",
+            "sharing_with": "Independent / Flatmate",
+            "destination_city": user_obj.destination_city if user_obj else "",
             "lease_months": 11,
         }
     )
@@ -427,11 +440,17 @@ def run_full_property_analysis(
         matches = dup_by_code.get(p.code, [])
         p.duplicate_matches = matches
 
+        web_matches = [
+            match
+            for ph in (getattr(p, "photos", None) or [])
+            for match in (ph.web_detection_matches or [])
+        ]
         detective = analyse_listing(
             prop={
                 "code": p.code,
                 "title": p.title,
                 "bhk": p.bhk,
+                "city": p.city,
                 "monthly_rent": p.monthly_rent,
                 "deposit": p.deposit,
                 "deposit_months": p.deposit_months,
@@ -451,6 +470,7 @@ def run_full_property_analysis(
                 "painting_deduction_months": p.painting_deduction_months,
                 "restrictions": p.restrictions or [],
                 "token_demanded": p.token_demanded or 0,
+                "web_detection_matches": web_matches,
             },
             financials=fin,
             commute=commute,
@@ -603,6 +623,21 @@ def parse_whatsapp_listing_text(
     locality = loc_info["locality"]
     city = loc_info["city"]
 
+    posted_days_ago = 0
+    days_match = re.search(r"posted\s+(\d+)\s+days?\s*(?:ago|back)|(\d+)\s+days?\s+old", lower)
+    if days_match:
+        posted_days_ago = int(days_match.group(1) or days_match.group(2))
+
+    lock_in_months = None
+    lock_match = re.search(r"(\d+)\s*[- ]*months?\s*lock[- ]*in", lower)
+    if lock_match:
+        lock_in_months = int(lock_match.group(1))
+
+    painting_months = None
+    paint_match = re.search(r"(\d+(?:\.\d+)?)\s*months?\s*(?:rent\s*)?(?:deducted\s*for\s*)?painting", lower)
+    if paint_match:
+        painting_months = float(paint_match.group(1))
+
     analysis_mode = "deterministic"
     if use_claude and has_claude_key():
         wrapped = wrap_untrusted_data("whatsapp_listing", text)
@@ -674,7 +709,9 @@ def parse_whatsapp_listing_text(
         "contact_type": contact_type,
         "contact_name": f"{source} Contact",
         "description": text,
-        "posted_days_ago": 0,
+        "posted_days_ago": posted_days_ago,
+        "lock_in_months": lock_in_months,
+        "painting_deduction_months": painting_months,
         "availability_text": "Unclear" if "1st" in lower else "Immediate",
         "restrictions": restrictions,
         "token_demanded": token_demanded,
@@ -682,6 +719,29 @@ def parse_whatsapp_listing_text(
         "needs_confirmation": True,
         "analysis_mode": analysis_mode,
     }
+
+
+def split_bulk_whatsapp_listings(
+    raw_text: str,
+    source: str = "Broker WhatsApp",
+    city_hint: str = "",
+) -> List[Dict[str, Any]]:
+    """Split a multi-listing bulk WhatsApp/portal dump into individual parsed listings."""
+    cleaned = raw_text.strip()
+    if not cleaned:
+        return []
+
+    # Split on horizontal dividers, blank-line-separated blocks, or numbered listing prefixes
+    chunks = re.split(r"\n\s*[-=*_]{3,}\s*\n|\n{2,}|(?=(?:^|\n)(?:\d{1,3}[\)\.]\s+|Listing\s+[A-Z0-9]+[:\-\s]))", cleaned)
+    blocks = [c.strip() for c in chunks if c and len(c.strip()) >= 12]
+    if len(blocks) <= 1:
+        return [parse_whatsapp_listing_text(cleaned, source=source, city_hint=city_hint, use_claude=True)]
+
+    # For multi-listing dumps, parse each block deterministically (fast for 10-143+ blocks)
+    return [
+        parse_whatsapp_listing_text(block, source=source, city_hint=city_hint, use_claude=False)
+        for block in blocks[:500]
+    ]
 
 
 def parse_listing_screenshot(

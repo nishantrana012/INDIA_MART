@@ -808,3 +808,221 @@ def test_phase6_dpdp_privacy_password_reset_observability_and_prod_guards(client
 
     after_del = client.post("/api/auth/login", json={"email": "dpdp_user@example.com", "password": "newstrongpassword99"})
     assert after_del.status_code == 401
+
+
+def test_phase7_delivery_maps_flatmate_split_and_bugfixes(client, arjun_headers):
+    from app.agents.agreement_reader import analyse_agreement
+    from app.agents.orchestrator import draft_broker_message_with_meta
+    from app.tools.commute_tools import decode_polyline
+
+    # 1. Staggered Month-2 flatmate split & commute cost integration
+    fin = calculate_rental_cost(
+        monthly_rent=27000,
+        deposit=135000,
+        maintenance=2500,
+        maintenance_specified=True,
+        brokerage=0,
+        painting_deduction_months=1,
+        lock_in_months=6,
+        lease_months=11,
+        monthly_commute_cost=2200,
+        flatmate_count=2,
+        flatmate_joins_month=2,
+    )
+    assert fin["flatmate_breakdown"]["solo_months"] == 1
+    assert fin["flatmate_breakdown"]["shared_months"] == 10
+    assert fin["flatmate_breakdown"]["month_1_out_of_pocket"] == 27000 + 135000 + 2500
+    assert fin["flatmate_breakdown"]["post_join_monthly_per_person"] == round((29500 / 2) + 2200, 2)
+
+    # 2. Agreement false-positive fixes + lock-in/notice contradiction + HRA PAN reminder
+    benign = analyse_agreement("The monthly rent shall not increase during the term. Stamp duty paid via ₹500 e-stamp.", city="Pune")
+    assert not any(c["category"] == "Mid-Term Rent Escalation" for c in benign["clauses"])
+    assert not any(c["category"] == "Repairs & Maintenance Cap" for c in benign["clauses"])
+    assert any("PAN" in q for q in benign["questions_for_landlord"])
+
+    contradiction = analyse_agreement(
+        "11 months lock-in period applies. Tenant to give 1 month notice. Subletting or flatmate addition requires approval.",
+        city="Bengaluru",
+    )
+    assert any("penalty-free" in c["plain_explanation"] for c in contradiction["clauses"])
+    assert any(c["category"] == "Flatmate, Co-Tenant & Visitor Terms" for c in contradiction["clauses"])
+
+    # 3. Polyline decoder + Delivery-style route endpoint + Visits route_legs
+    pts = decode_polyline("_p~iF~ps|U_ulLnnqC_mqNvxq`@")
+    assert len(pts) == 3
+
+    route_res = client.get(
+        "/api/maps/route",
+        headers=arjun_headers,
+        params={"origin_lat": 12.9784, "origin_lng": 77.6408, "dest_lat": 12.9784, "dest_lng": 77.6946, "mode": "DRIVE"},
+    )
+    assert route_res.status_code == 200
+    assert route_res.json()["available"] is True
+    assert len(route_res.json()["points"]) >= 2
+
+    visits_res = client.get("/api/visits", headers=arjun_headers)
+    assert visits_res.status_code == 200
+    assert "saturday_route_legs" in visits_res.json()
+    assert "sunday_route_legs" in visits_res.json()
+
+    # 4. Chat agreement & visit plan (previously raised TypeError / analysed ciphertext)
+    chat_ag = client.post("/api/chat", headers=arjun_headers, json={"message": "Analyse the uploaded rental agreement clauses"})
+    assert chat_ag.status_code == 200
+    assert "Agreement Analysis" in chat_ag.json()["reply"]
+
+    chat_vis = client.post("/api/chat", headers=arjun_headers, json={"message": "Plan my weekend visit schedule"})
+    assert chat_vis.status_code == 200
+    assert any(c["type"] == "visit_plan" for c in chat_vis.json()["cards"])
+
+    # 5. Hindi & Kannada deterministic drafts for negotiate_agreement
+    hi_draft = draft_broker_message_with_meta("negotiate_agreement", language="Hindi")
+    assert hi_draft["fallback_used"] is False
+    assert "लॉक-इन" in hi_draft["draft_text"]
+
+    kn_draft = draft_broker_message_with_meta("verify_owner", language="Kannada")
+    assert kn_draft["fallback_used"] is False
+    assert "ನಮಸ್ಕಾರ" in kn_draft["draft_text"]
+
+    # 6. Multi-listing bulk WhatsApp dump splitter + shortlist toggle + delete with thread
+    bulk_wa = client.post(
+        "/api/listings/bulk-whatsapp",
+        headers=arjun_headers,
+        json={
+            "raw_text": (
+                "1. 2BHK in Indiranagar rent 29000, deposit 1.2L, owner flat\n\n"
+                "2. 2BHK in Koramangala rent 30000, deposit 1.5L, posted 40 days ago, token 5000"
+            ),
+            "save_directly": True,
+        },
+    )
+    assert bulk_wa.status_code == 200
+    assert bulk_wa.json()["created_count"] == 2
+    first_id = bulk_wa.json()["created_listings"][0]["id"]
+
+    tog = client.patch(f"/api/listings/{first_id}/shortlist", headers=arjun_headers, json={"is_shortlisted": False})
+    assert tog.status_code == 200
+    assert tog.json()["listing"]["is_shortlisted"] is False
+
+    client.post(
+        "/api/messages/draft",
+        headers=arjun_headers,
+        json={"property_id": first_id, "scenario": "verify_owner"},
+    )
+    for created in bulk_wa.json()["created_listings"]:
+        assert client.delete(f"/api/listings/{created['id']}", headers=arjun_headers).status_code == 200
+
+    # 7. Live prefix autocomplete & 6-digit PIN code resolution
+    ac_prefix = client.get("/api/maps/autocomplete", headers=arjun_headers, params={"q": "Indira", "city": "Bengaluru"})
+    assert ac_prefix.status_code == 200
+    assert any("Indiranagar" in s["formatted_address"] for s in ac_prefix.json()["suggestions"])
+
+    ac_pin = client.get("/api/maps/autocomplete", headers=arjun_headers, params={"pincode": "560048"})
+    assert ac_pin.status_code == 200
+    assert len(ac_pin.json()["suggestions"]) >= 1
+    assert ac_pin.json()["suggestions"][0]["lat"] is not None
+
+    pub_suggest = client.get("/api/maps/suggest", params={"pincode": "411057"})
+    assert pub_suggest.status_code == 200
+    assert any("Hinjewadi" in s["formatted_address"] for s in pub_suggest.json()["suggestions"])
+
+
+def test_phase8_edge_cases(client, arjun_headers):
+    from app.agents.agreement_reader import analyse_agreement
+    from app.services.analysis_service import parse_indian_amount
+    from app.tools.financial_tools import calculate_rental_cost
+
+    # 1. Currency parser edge cases (zero, crore, lakh, k, and words containing 'rs')
+    assert parse_indian_amount("0") == 0
+    assert parse_indian_amount("₹0") == 0
+    assert parse_indian_amount("nil") == 0
+    assert parse_indian_amount("free") == 0
+    assert parse_indian_amount("₹27.5k") == 27500
+    assert parse_indian_amount("2.8 Lakhs") == 280000
+    assert parse_indian_amount("1.2 Cr") == 12000000
+    assert parse_indian_amount("2 years") is None  # Must not strip 'rs' inside 'years' into garbage
+
+    # 2. Financial calculator boundary guards (zero/negative rent, excess join month, painting > deposit)
+    zero_rent = calculate_rental_cost(monthly_rent=0)
+    assert zero_rent["monthly_rent"] is None
+    assert zero_rent["total_11_month_cost"] is None
+
+    extreme = calculate_rental_cost(
+        monthly_rent=25000,
+        deposit=25000,
+        painting_deduction_months=5,  # 1,25,000 exceeds 25,000 deposit
+        flatmate_count=2,
+        flatmate_joins_month=20,  # Exceeds 11-month lease
+    )
+    assert extreme["refundable_deposit"] == 0.0
+    assert extreme["flatmate_breakdown"]["shared_months"] == 0
+    assert extreme["flatmate_breakdown"]["solo_months"] == 11
+
+    # 3. Agreement edge cases: blank or unrecognized text must be UNKNOWN, never false LOW
+    empty_ag = analyse_agreement("   ")
+    assert empty_ag["overall_risk"] == "UNKNOWN"
+    assert "not a lawyer" in empty_ag["legal_disclaimer"].lower()
+    unknown_ag = analyse_agreement("This document has no standard clauses mentioned.")
+    assert unknown_ag["overall_risk"] == "UNKNOWN"
+
+    # 4. Empty isolated workspace handles dashboard/analyse/commute/visits cleanly without 500s
+    reg = client.post(
+        "/api/auth/register",
+        json={
+            "name": "Edge Case Tester",
+            "email": "edge_empty@example.com",
+            "password": "password123",
+            "origin_city": "Delhi",
+            "destination_city": "Hyderabad",
+            "office_location": "HITEC City, Hyderabad",
+        },
+    )
+    assert reg.status_code == 200
+    headers = {"Authorization": f"Bearer {reg.json()['token']}"}
+
+    assert client.get("/api/dashboard", headers=headers).status_code == 200
+    assert client.post("/api/listings/analyse", headers=headers, json={}).status_code == 200
+    assert client.post("/api/visits/generate", headers=headers, json={"max_properties": 6}).status_code == 200
+    assert client.post("/api/commute/analyse", headers=headers, json={}).status_code == 200
+
+    # 5. Invalid coordinates & blank WhatsApp dump rejected cleanly (422 / 400)
+    bad_route = client.get(
+        "/api/maps/route",
+        headers=headers,
+        params={"origin_lat": 200.0, "origin_lng": 77.5, "dest_lat": 12.9, "dest_lng": 77.6},
+    )
+    assert bad_route.status_code == 422
+
+    same_route = client.get(
+        "/api/maps/route",
+        headers=headers,
+        params={"origin_lat": 17.4435, "origin_lng": 78.3772, "dest_lat": 17.4435, "dest_lng": 78.3772},
+    )
+    assert same_route.status_code == 200
+    assert same_route.json()["available"] is True
+
+    blank_wa = client.post("/api/listings/bulk-whatsapp", headers=headers, json={"raw_text": "   "})
+    assert blank_wa.status_code == 400
+
+    # Spoofed PDF header & unsupported extension must fail gracefully with 400, not 500
+    bad_pdf = client.post(
+        "/api/agreements/upload",
+        headers=headers,
+        files={"file": ("spoofed.pdf", b"not-a-pdf-magic-header", "application/pdf")},
+    )
+    assert bad_pdf.status_code == 400
+
+    bad_ext = client.post(
+        "/api/agreements/upload",
+        headers=headers,
+        files={"file": ("payload.exe", b"MZ", "application/octet-stream")},
+    )
+    assert bad_ext.status_code == 400
+
+    # 6. Cross-tenant IDOR protection: empty tester cannot mutate seeded demo user's properties
+    arjun_list = client.get("/api/listings", headers=arjun_headers).json()["listings"]
+    assert len(arjun_list) >= 1
+    target_pid = arjun_list[0]["id"]
+    assert client.patch(f"/api/listings/{target_pid}/shortlist", headers=headers, json={"is_shortlisted": True}).status_code == 404
+    assert client.delete(f"/api/listings/{target_pid}", headers=headers).status_code == 404
+
+

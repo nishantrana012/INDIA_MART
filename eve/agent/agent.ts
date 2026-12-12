@@ -9,7 +9,7 @@ export default defineAgent({
     if (
       toolName === "send_broker_message" ||
       toolName === "request_token_verification" ||
-      toolName.startsWith("flathunt-api__create_or_decide_approval")
+      toolName === "flathunt-api__decideApproval"
     ) {
       return "user-approval";
     }
