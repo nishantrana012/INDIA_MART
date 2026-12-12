@@ -175,31 +175,43 @@ export default function ChatPage() {
     }
   };
 
-  const decideApproval = async (approvalId: number, decision: "approved" | "rejected") => {
-    await apiFetch("/api/approvals", {
-      method: "POST",
-      body: JSON.stringify({ approval_id: approvalId, decision }),
-    });
-    setApprovalDone((prev) => ({ ...prev, [approvalId]: decision }));
+  const decideApproval = async (approvalId: number, decision: "approved" | "rejected", editedText?: string) => {
+    try {
+      await apiFetch("/api/approvals", {
+        method: "POST",
+        body: JSON.stringify({ approval_id: approvalId, decision, edited_text: editedText }),
+      });
+      setApprovalDone((prev) => ({ ...prev, [approvalId]: decision }));
+    } catch (err) {
+      setEscalationStatus(err instanceof Error ? err.message : "Failed to record approval decision.");
+    }
   };
 
   const sendVote = async (msgId: string, score: number) => {
     setVotes((prev) => ({ ...prev, [msgId]: score }));
-    await apiFetch("/api/feedback", {
-      method: "POST",
-      body: JSON.stringify({ metric_type: "chat_vote", score, reference_id: msgId }),
-    });
+    try {
+      await apiFetch("/api/feedback", {
+        method: "POST",
+        body: JSON.stringify({ metric_type: "chat_vote", score, reference_id: msgId }),
+      });
+    } catch {
+      // Ignore non-blocking telemetry error
+    }
   };
 
   const escalateToHuman = async () => {
-    const res = await apiFetch<{ ticket_id: number }>("/api/support/escalate", {
-      method: "POST",
-      body: JSON.stringify({
-        subject: "Customer requested human specialist from AI Chat",
-        details: "Escalated directly via Talk to a Human button for dispute or broker verification assistance.",
-      }),
-    });
-    setEscalationStatus(`Ticket #${res.ticket_id} opened. Automated AI replies are paused until resolved.`);
+    try {
+      const res = await apiFetch<{ ticket_id: number }>("/api/support/escalate", {
+        method: "POST",
+        body: JSON.stringify({
+          subject: "Customer requested human specialist from AI Chat",
+          details: "Escalated directly via Talk to a Human button for dispute or broker verification assistance.",
+        }),
+      });
+      setEscalationStatus(`Ticket #${res.ticket_id} opened. Automated AI replies are paused until resolved.`);
+    } catch (err) {
+      setEscalationStatus(err instanceof Error ? err.message : "Failed to escalate to human specialist.");
+    }
   };
 
   return (
@@ -211,7 +223,7 @@ export default function ChatPage() {
             Main Orchestrator routing to Listing Detective, Agreement Reader, Finance, Commute & Visit Planner.
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <Button type="button" size="sm" variant="outline" onClick={() => void escalateToHuman()}>
             <LifeBuoy className="h-3.5 w-3.5 text-rose-600" />
             Talk to a Human
@@ -330,7 +342,7 @@ export default function ChatPage() {
                                 <Button
                                   size="sm"
                                   variant="secondary"
-                                  onClick={() => decideApproval(m.approval_id!, "approved")}
+                                  onClick={() => decideApproval(m.approval_id!, "approved", draft)}
                                 >
                                   Approve Reply Only
                                 </Button>
@@ -392,6 +404,7 @@ export default function ChatPage() {
 
                   if (card.type === "message_draft") {
                     const draftText = editableDraft[m.id] ?? String(card.draft_text || "");
+                    const apprId = typeof card.approval_id === "number" ? card.approval_id : m.approval_id;
                     return (
                       <div key={cIdx} className="mt-3 rounded-lg bg-white border border-slate-200 p-3 text-xs space-y-2">
                         <div className="font-semibold text-slate-900">
@@ -407,18 +420,102 @@ export default function ChatPage() {
                           onChange={(e) => setEditableDraft((prev) => ({ ...prev, [m.id]: e.target.value }))}
                           className="text-xs"
                         />
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          onClick={() => {
-                            void navigator.clipboard.writeText(draftText);
-                            setCopiedId(m.id);
-                            setTimeout(() => setCopiedId(null), 1500);
-                          }}
-                        >
-                          {copiedId === m.id ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
-                          {copiedId === m.id ? "Copied" : "Copy Draft"}
-                        </Button>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() => {
+                              void navigator.clipboard.writeText(draftText);
+                              setCopiedId(m.id);
+                              setTimeout(() => setCopiedId(null), 1500);
+                            }}
+                          >
+                            {copiedId === m.id ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+                            {copiedId === m.id ? "Copied" : "Copy Draft"}
+                          </Button>
+                          {apprId && !approvalDone[apprId] && (
+                            <>
+                              <Button
+                                size="sm"
+                                variant="secondary"
+                                onClick={() => decideApproval(apprId, "approved", draftText)}
+                              >
+                                Approve & Send
+                              </Button>
+                              <Button
+                                size="sm"
+                                variant="destructive"
+                                onClick={() => decideApproval(apprId, "rejected")}
+                              >
+                                Reject
+                              </Button>
+                            </>
+                          )}
+                          {apprId && approvalDone[apprId] && (
+                            <Badge className="bg-emerald-50 text-emerald-700 border-emerald-200">
+                              Decision recorded: {approvalDone[apprId]}
+                            </Badge>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  }
+
+                  if (card.type === "financial_breakdown") {
+                    return (
+                      <div key={cIdx} className="mt-3 rounded-lg bg-white border border-slate-200 p-3 text-xs space-y-1.5">
+                        <div className="font-semibold text-indigo-800">
+                          [{String(card.code || "")}] {String(card.title || "True Lease Cost")}
+                        </div>
+                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1">
+                          <div>Rent: <strong>{formatINR(Number(card.monthly_rent || 0))}</strong></div>
+                          <div>Initial Cash: <strong>{formatINR(Number(card.initial_payment || 0))}</strong></div>
+                          <div>11-Mo Total: <strong>{formatINR(Number(card.total_11_month_cost || 0))}</strong></div>
+                          <div>Eff/mo: <strong>{formatINR(Number(card.effective_monthly_expense || 0))}</strong></div>
+                        </div>
+                      </div>
+                    );
+                  }
+
+                  if (card.type === "agreement_analysis") {
+                    const clauses = (card.clauses as Array<Record<string, unknown>>) || [];
+                    return (
+                      <div key={cIdx} className="mt-3 rounded-lg bg-white border border-slate-200 p-3 text-xs space-y-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-semibold text-slate-900">{String(card.title || "Agreement Analysis")}</span>
+                          <Badge className={riskBadgeStyles(String(card.overall_risk || "UNKNOWN") as RiskLevel)}>
+                            {String(card.overall_risk || "UNKNOWN")} RISK
+                          </Badge>
+                        </div>
+                        {clauses.slice(0, 3).map((cl, i) => (
+                          <div key={i} className="rounded bg-slate-50 border border-slate-200 p-2">
+                            <div className="font-medium text-slate-800">{String(cl.category)} ({String(cl.risk_level)})</div>
+                            <div className="text-slate-600 mt-0.5">{String(cl.plain_explanation)}</div>
+                          </div>
+                        ))}
+                        {Boolean(card.disclaimer) && (
+                          <div className="text-[11px] text-slate-500 italic">{String(card.disclaimer)}</div>
+                        )}
+                      </div>
+                    );
+                  }
+
+                  if (card.type === "visit_plan") {
+                    const sat = (card.saturday as Array<Record<string, unknown>>) || [];
+                    const sun = (card.sunday as Array<Record<string, unknown>>) || [];
+                    return (
+                      <div key={cIdx} className="mt-3 rounded-lg bg-white border border-slate-200 p-3 text-xs space-y-1.5">
+                        <div className="font-semibold text-indigo-800">Weekend Visit Schedule</div>
+                        <div>Saturday: {sat.map((s) => `[${String(s.code)}] ${String(s.start_time)}`).join(", ") || "None"}</div>
+                        <div>Sunday: {sun.map((s) => `[${String(s.code)}] ${String(s.start_time)}`).join(", ") || "None"}</div>
+                      </div>
+                    );
+                  }
+
+                  if (card.type === "support_paused") {
+                    return (
+                      <div key={cIdx} className="mt-3 rounded-lg border border-amber-300 bg-amber-50 p-3 text-xs text-amber-900">
+                        AI replies paused for open Human Escalation Ticket #{String(card.ticket_id || "")}.
                       </div>
                     );
                   }

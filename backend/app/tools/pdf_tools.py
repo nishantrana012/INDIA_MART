@@ -9,11 +9,16 @@ MAX_PDF_PAGES = 50
 
 def _ocr_image_bytes(image_bytes: bytes, media_type: str = "image/png") -> str:
     vision_creds = os.getenv("GOOGLE_CLOUD_VISION_CREDENTIALS", "").strip()
-    if vision_creds:
+    vision_key = (
+        os.getenv("GOOGLE_CLOUD_VISION_API_KEY", "").strip()
+        or os.getenv("GOOGLE_MAPS_SERVER_KEY", "").strip()
+        or os.getenv("GOOGLE_MAPS_API_KEY", "").strip()
+    )
+    if vision_key or vision_creds:
         try:
             import httpx
 
-            api_key = os.getenv("GOOGLE_MAPS_SERVER_KEY", "").strip() or os.getenv("GOOGLE_MAPS_API_KEY", "").strip()
+            api_key = vision_key
             if api_key:
                 resp = httpx.post(
                     f"https://vision.googleapis.com/v1/images:annotate?key={api_key}",

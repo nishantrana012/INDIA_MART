@@ -16,6 +16,11 @@
     "budget": "Budget",
     "talkToHuman": "Talk to a Human",
     "helpful": "Helpful",
-    "notHelpful": "Not helpful"
+    "notHelpful": "Not helpful",
+    "platformTagline": "Tenant Relocation Platform",
+    "uiLanguage": "UI Language",
+    "preferences": "Preferences & Office Pin",
+    "daysLeft": "d Left",
+    "verifyingSession": "Verifying your FlatHunt AI session..."
   }
 }

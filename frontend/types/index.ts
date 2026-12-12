@@ -33,6 +33,18 @@ export interface AuthUser {
   } | null;
 }
 
+export interface FlatmateBreakdown {
+  flatmate_count: number;
+  flatmate_joins_month: number;
+  solo_months: number;
+  shared_months: number;
+  month_1_out_of_pocket: number;
+  post_join_monthly_per_person: number;
+  upfront_split_per_person: number;
+  total_lease_per_person: number;
+  effective_monthly_per_person: number;
+}
+
 export interface FinancialBreakdown {
   monthly_rent: number | null;
   security_deposit: number | null;
@@ -43,13 +55,27 @@ export interface FinancialBreakdown {
   refundable_deposit: number | null;
   non_refundable_costs: number | null;
   potential_exit_deductions: number | null;
+  total_lease_cost?: number | null;
   total_11_month_cost: number | null;
   effective_monthly_expense: number | null;
+  monthly_commute_cost?: number | null;
+  flatmate_breakdown?: FlatmateBreakdown | null;
   unknown_fields: string[];
   notes: string[];
 }
 
+export interface RoutePreviewMode {
+  available: boolean;
+  provider: string;
+  mode: string;
+  distance_km: number | null;
+  duration_minutes: number | null;
+  points: Array<[number, number]>;
+  estimated_monthly_travel_inr?: number | null;
+}
+
 export interface CommuteSummary {
+  status?: string;
   is_mock: boolean;
   data_source: string;
   office_name?: string;
@@ -61,6 +87,15 @@ export interface CommuteSummary {
   bottleneck_note?: string;
   public_transport?: string;
   estimated_monthly_travel_inr?: number | null;
+  estimated_monthly_travel_by_mode?: Record<string, number | null>;
+  route_points?: Array<[number, number]>;
+  road_preview?: {
+    provider: string;
+    points: Array<[number, number]>;
+    distance_km: number | null;
+    free_flow_minutes: number | null;
+    by_mode: Record<string, RoutePreviewMode>;
+  } | null;
   routes?: Array<{
     name: string;
     distance_km: number;
@@ -172,12 +207,25 @@ export interface RentalAgreement {
   clauses: ExtractedClause[];
 }
 
+export interface VisitRouteLeg {
+  from_label: string;
+  to_label: string;
+  to_code?: string | null;
+  slot_order?: number;
+  distance_km?: number | null;
+  duration_minutes?: number | null;
+  provider?: string;
+  points: Array<[number, number]>;
+}
+
 export interface VisitSlot {
   id: number;
   property_id: number;
   code: string;
   title: string;
   locality: string;
+  lat?: number | null;
+  lng?: number | null;
   monthly_rent: number | null;
   suitability_score: number;
   risk_level: RiskLevel;

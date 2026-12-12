@@ -10,7 +10,9 @@ import {
   CheckCircle2,
   Copy,
   IndianRupee,
+  MapPin,
   RefreshCw,
+  Settings2,
   ShieldAlert,
   Sparkles,
 } from "lucide-react";
@@ -26,6 +28,7 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
+import { PreferencesModal } from "@/components/preferences-modal";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -44,6 +47,7 @@ export default function DashboardPage() {
   const [data, setData] = useState<DashboardResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [analysing, setAnalysing] = useState(false);
+  const [prefsOpen, setPrefsOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const loadDashboard = async () => {
@@ -61,7 +65,7 @@ export default function DashboardPage() {
 
   useEffect(() => {
     let cancelled = false;
-    void (async () => {
+    const fetchFresh = async () => {
       try {
         const res = await apiFetch<DashboardResponse>("/api/dashboard");
         if (!cancelled) setData(res);
@@ -70,9 +74,15 @@ export default function DashboardPage() {
       } finally {
         if (!cancelled) setLoading(false);
       }
-    })();
+    };
+    void fetchFresh();
+    const onPrefsSaved = () => {
+      void fetchFresh();
+    };
+    window.addEventListener("flathunt:preferences-saved", onPrefsSaved);
     return () => {
       cancelled = true;
+      window.removeEventListener("flathunt:preferences-saved", onPrefsSaved);
     };
   }, []);
 
@@ -125,6 +135,12 @@ export default function DashboardPage() {
 
   return (
     <div className="space-y-6">
+      <PreferencesModal
+        open={prefsOpen}
+        onClose={() => setPrefsOpen(false)}
+        onSaved={() => void loadDashboard()}
+      />
+
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
         <div>
@@ -135,8 +151,21 @@ export default function DashboardPage() {
             {data.user.name} · {data.user.origin_city} → {data.user.destination_city} ·{" "}
             {data.user.total_saved_context} raw listings distilled into an actionable shortlist
           </p>
+          <div className="mt-1.5 flex flex-wrap items-center gap-2 text-xs text-slate-600">
+            <span className="inline-flex items-center gap-1 rounded-md bg-white border border-slate-200 px-2 py-0.5">
+              <MapPin className="h-3 w-3 text-indigo-600" />
+              {data.user.office_location || "Set office location"}
+            </span>
+            <span className="rounded-md bg-white border border-slate-200 px-2 py-0.5">
+              {data.user.preferred_bhk} · Budget {formatINR(data.user.budget)}/mo
+            </span>
+          </div>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          <Button variant="outline" size="sm" onClick={() => setPrefsOpen(true)}>
+            <Settings2 className="h-4 w-4" />
+            Edit Profile &amp; Office Pin
+          </Button>
           <Button variant="outline" size="sm" onClick={handleReanalyse} disabled={analysing}>
             <RefreshCw className={cn("h-4 w-4", analysing && "animate-spin")} />
             {analysing ? "Re-running Agents..." : "Run All Agents"}
@@ -208,7 +237,7 @@ export default function DashboardPage() {
               <Building2 className="h-4 w-4 text-indigo-500" />
             </div>
             <div className="text-2xl font-bold text-slate-900 mt-1">{m.total_listings_analysed}</div>
-            <div className="text-[11px] text-slate-500 mt-0.5">From 143 saved</div>
+            <div className="text-[11px] text-slate-500 mt-0.5">From {data.user.total_saved_context} saved</div>
           </CardContent>
         </Card>
 
@@ -254,7 +283,7 @@ export default function DashboardPage() {
             <div className="text-xl xl:text-2xl font-bold text-slate-900 mt-1 whitespace-nowrap">
               {formatINR(m.average_monthly_rent)}
             </div>
-            <div className="text-[11px] text-slate-500 mt-0.5">Budget ₹30,000</div>
+            <div className="text-[11px] text-slate-500 mt-0.5">Budget {formatINR(data.user.budget)}</div>
           </CardContent>
         </Card>
 
@@ -376,7 +405,9 @@ export default function DashboardPage() {
           <CardHeader className="flex flex-row items-center justify-between">
             <div>
               <CardTitle>Weekend Visit Plan ({data.upcoming_visits.length} Slots)</CardTitle>
-              <CardDescription>Geographically clustered East Bengaluru viewing itinerary</CardDescription>
+              <CardDescription>
+                {data.user.destination_city || "Target City"} geographically clustered viewing itinerary
+              </CardDescription>
             </div>
             <Link href="/visits" className="text-xs font-medium text-indigo-600 hover:underline whitespace-nowrap shrink-0">
               Manage Visits →
@@ -455,7 +486,7 @@ export default function DashboardPage() {
                     </td>
                     <td className="py-3 pr-3 text-xs text-slate-600">
                       {p.commute_summary?.morning_minutes
-                        ? `~${p.commute_summary.morning_minutes}m (${p.commute_summary.is_mock ? "Mock" : "Live"})`
+                        ? `~${p.commute_summary.morning_minutes}m (${p.commute_summary.is_mock ? "Est." : "Live"})`
                         : "Unknown"}
                     </td>
                     <td className="py-3 pr-3">

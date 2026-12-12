@@ -1,10 +1,11 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import dynamic from "next/dynamic";
 import { useRouter } from "next/navigation";
-import { Lock, Mail, MapPin, Sparkles, UserCheck, UserPlus } from "lucide-react";
+import { Lock, Mail, MapPin, Search, Sparkles, UserCheck, UserPlus } from "lucide-react";
 import { useAuth } from "@/components/auth-provider";
+import { CityAutocompleteInput } from "@/components/city-autocomplete-input";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -42,9 +43,43 @@ export default function LoginPage() {
   const [budget, setBudget] = useState("30000");
   const [preferredBhk, setPreferredBhk] = useState("2BHK");
   const [officeLocation, setOfficeLocation] = useState("");
+  const [pincode, setPincode] = useState("");
   const [officeLat, setOfficeLat] = useState<number | null>(null);
   const [officeLng, setOfficeLng] = useState<number | null>(null);
-  const [dpdpConsent, setDpdpConsent] = useState(true);
+  const [suggestions, setSuggestions] = useState<
+    Array<{ place_id: string; formatted_address: string; lat?: number; lng?: number; postcode?: string | null }>
+  >([]);
+  const [dpdpConsent, setDpdpConsent] = useState(false);
+
+  useEffect(() => {
+    if (mode !== "register") return;
+    const q = officeLocation.trim();
+    const cleanPin = pincode.replace(/\D/g, "");
+    if (q.length < 2 && cleanPin.length !== 6) {
+      return;
+    }
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      void (async () => {
+        try {
+          const params = new URLSearchParams();
+          if (q) params.set("q", q);
+          if (destinationCity.trim()) params.set("city", destinationCity.trim());
+          if (cleanPin.length === 6) params.set("pincode", cleanPin);
+          const res = await apiFetch<{
+            suggestions: Array<{ place_id: string; formatted_address: string; lat?: number; lng?: number; postcode?: string | null }>;
+          }>(`/api/maps/suggest?${params.toString()}`);
+          if (!cancelled) setSuggestions(res.suggestions || []);
+        } catch {
+          if (!cancelled) setSuggestions([]);
+        }
+      })();
+    }, 300);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [mode, officeLocation, pincode, destinationCity]);
 
   const handleLogin = async (loginEmail: string, loginPass: string) => {
     setLoading(true);
@@ -78,7 +113,10 @@ export default function LoginPage() {
           destination_city: destinationCity,
           monthly_budget: Number(budget) || 30000,
           preferred_bhk: preferredBhk,
-          office_location: officeLocation,
+          office_location:
+            pincode.replace(/\D/g, "").length === 6 && !officeLocation.includes(pincode.replace(/\D/g, ""))
+              ? `${officeLocation.trim()}${officeLocation.trim() ? ", " : ""}${pincode.replace(/\D/g, "")}`
+              : officeLocation,
           office_lat: officeLat,
           office_lng: officeLng,
         }),
@@ -268,11 +306,23 @@ export default function LoginPage() {
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                   <div>
                     <label className="text-xs font-medium text-slate-700">Moving From</label>
-                    <Input value={originCity} onChange={(e) => setOriginCity(e.target.value)} className="mt-1" />
+                    <CityAutocompleteInput
+                      value={originCity}
+                      onChange={setOriginCity}
+                      placeholder="e.g. Chandigarh"
+                      className="mt-1"
+                      ariaLabel="Moving From"
+                    />
                   </div>
                   <div>
                     <label className="text-xs font-medium text-slate-700">Moving To</label>
-                    <Input value={destinationCity} onChange={(e) => setDestinationCity(e.target.value)} className="mt-1" />
+                    <CityAutocompleteInput
+                      value={destinationCity}
+                      onChange={setDestinationCity}
+                      placeholder="e.g. Bengaluru"
+                      className="mt-1"
+                      ariaLabel="Moving To"
+                    />
                   </div>
                   <div>
                     <label className="text-xs font-medium text-slate-700">Budget (₹/mo)</label>
@@ -294,9 +344,10 @@ export default function LoginPage() {
 
                 <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 space-y-2.5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <label className="text-xs font-semibold text-slate-800 flex items-center gap-1.5">
+                    <label className="text-xs font-semibold text-slate-800 flex flex-wrap items-center gap-1.5">
                       <MapPin className="h-3.5 w-3.5 text-indigo-600" />
-                      Office / Workplace Address
+                      Office / Campus Location &amp; PIN Code{" "}
+                      <span className="text-[11px] font-normal text-slate-500">(choose target city first)</span>
                     </label>
                     <Badge className="bg-white border-slate-200 text-slate-600 text-[10px]">
                       {officeLat !== null && officeLng !== null
@@ -305,16 +356,92 @@ export default function LoginPage() {
                     </Badge>
                   </div>
 
-                  <Input
-                    required
-                    value={officeLocation}
-                    onChange={(e) => {
-                      setOfficeLocation(e.target.value);
-                      setOfficeLat(null);
-                      setOfficeLng(null);
-                    }}
-                    placeholder="e.g. Hinjewadi Phase 1, Pune or HITEC City, Hyderabad"
-                  />
+                  <div className="grid grid-cols-1 sm:grid-cols-4 gap-2">
+                    <Input
+                      required
+                      value={officeLocation}
+                      onChange={(e) => {
+                        const nextVal = e.target.value;
+                        setOfficeLocation(nextVal);
+                        setOfficeLat(null);
+                        setOfficeLng(null);
+                        if (nextVal.trim().length < 2 && pincode.replace(/\D/g, "").length !== 6) {
+                          setSuggestions([]);
+                        }
+                      }}
+                      placeholder="e.g. Hinjewadi Phase 1, Pune or Whitefield"
+                      className="sm:col-span-3"
+                    />
+                    <div className="flex gap-1.5">
+                      <Input
+                        value={pincode}
+                        onChange={(e) => {
+                          const nextPin = e.target.value.replace(/\D/g, "").slice(0, 6);
+                          setPincode(nextPin);
+                          if (officeLocation.trim().length < 2 && nextPin.length !== 6) {
+                            setSuggestions([]);
+                          }
+                        }}
+                        placeholder="PIN Code"
+                        maxLength={6}
+                        inputMode="numeric"
+                        className="font-mono text-xs"
+                        aria-label="PIN Code"
+                      />
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        onClick={async () => {
+                          const cleanPin = pincode.replace(/\D/g, "");
+                          if (officeLocation.trim().length < 2 && cleanPin.length !== 6) return;
+                          const params = new URLSearchParams();
+                          if (officeLocation.trim()) params.set("q", officeLocation.trim());
+                          if (destinationCity.trim()) params.set("city", destinationCity.trim());
+                          if (cleanPin.length === 6) params.set("pincode", cleanPin);
+                          try {
+                            const res = await apiFetch<{
+                              suggestions: Array<{ place_id: string; formatted_address: string; lat?: number; lng?: number; postcode?: string | null }>;
+                            }>(`/api/maps/suggest?${params.toString()}`);
+                            setSuggestions(res.suggestions || []);
+                          } catch {
+                            setSuggestions([]);
+                          }
+                        }}
+                        title="Find matching locations"
+                      >
+                        <Search className="h-3.5 w-3.5" />
+                      </Button>
+                    </div>
+                  </div>
+
+                  {suggestions.length > 0 && (
+                    <div className="rounded-lg border border-indigo-200 bg-white divide-y divide-slate-100 max-h-40 overflow-y-auto text-xs">
+                      {suggestions.map((s) => (
+                        <button
+                          key={s.place_id + s.formatted_address}
+                          type="button"
+                          onClick={() => {
+                            setOfficeLocation(s.formatted_address);
+                            if (s.postcode) setPincode(s.postcode);
+                            if (s.lat != null && s.lng != null) {
+                              setOfficeLat(s.lat);
+                              setOfficeLng(s.lng);
+                            }
+                            setSuggestions([]);
+                          }}
+                          className="w-full text-left px-3 py-2 hover:bg-indigo-50 text-slate-800 flex items-center justify-between gap-2 cursor-pointer"
+                        >
+                          <span className="truncate">{s.formatted_address}</span>
+                          {s.postcode && (
+                            <span className="shrink-0 rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] text-slate-600">
+                              {s.postcode}
+                            </span>
+                          )}
+                        </button>
+                      ))}
+                    </div>
+                  )}
 
                   <LocationMap
                     centerLat={officeLat ?? 20.5937}

@@ -2,7 +2,7 @@ import math
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 from urllib.parse import quote_plus
-from app.tools.commute_tools import compute_route_matrix
+from app.tools.commute_tools import compute_delivery_route_preview, compute_route_matrix
 
 DEFAULT_INSPECTION_CHECKLIST = [
     "Check bathroom & kitchen water pressure and confirm water supply source/schedule.",
@@ -220,3 +220,42 @@ def generate_visit_schedule(
         "sunday": sunday,
         "ics_content": ics_content,
     }
+
+
+def build_visit_route_legs(
+    slots: List[Dict[str, Any]],
+    start_lat: Optional[float] = None,
+    start_lng: Optional[float] = None,
+    db: Any = None,
+) -> List[Dict[str, Any]]:
+    """Build delivery-app-style sequential road route legs for a day's visit stops."""
+    geo_slots = [s for s in slots if s.get("lat") is not None and s.get("lng") is not None]
+    if not geo_slots:
+        return []
+
+    legs: List[Dict[str, Any]] = []
+    prev_lat = start_lat if start_lat is not None else float(geo_slots[0]["lat"])
+    prev_lng = start_lng if start_lng is not None else float(geo_slots[0]["lng"])
+    prev_label = "Workplace / Start" if start_lat is not None else f"[{geo_slots[0].get('code')}]"
+
+    for idx, slot in enumerate(geo_slots):
+        slat = float(slot["lat"])
+        slng = float(slot["lng"])
+        if idx == 0 and start_lat is None:
+            continue
+        route = compute_delivery_route_preview(prev_lat, prev_lng, slat, slng, travel_mode="DRIVE", db=db)
+        legs.append(
+            {
+                "from_label": prev_label,
+                "to_label": f"[{slot.get('code')}] {slot.get('locality') or slot.get('title')}",
+                "to_code": slot.get("code"),
+                "slot_order": slot.get("slot_order"),
+                "distance_km": route.get("distance_km"),
+                "duration_minutes": route.get("duration_minutes") or slot.get("travel_buffer_minutes"),
+                "provider": route.get("provider"),
+                "points": route.get("points") or [[prev_lat, prev_lng], [slat, slng]],
+            }
+        )
+        prev_lat, prev_lng = slat, slng
+        prev_label = f"[{slot.get('code')}]"
+    return legs

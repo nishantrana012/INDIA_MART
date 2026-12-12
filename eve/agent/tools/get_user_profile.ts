@@ -1,6 +1,7 @@
 import { defineTool } from "eve/tools";
 import { z } from "zod";
 import { callBackend, extractSessionToken } from "../lib/backend.js";
+import { offlineUserProfileGuidance } from "../lib/offline_engine.js";
 
 export default defineTool({
   description:
@@ -11,17 +12,13 @@ export default defineTool({
   async execute(input, ctx) {
     const token = input.auth_token || extractSessionToken(ctx);
     if (!token) {
-      return {
-        error: "Per-user session authentication token is required. Ask the user to authenticate before accessing workspace data.",
-      };
+      return offlineUserProfileGuidance();
     }
     const res = await callBackend<Record<string, unknown>>("/api/auth/me", {
       method: "GET",
       authToken: token,
     });
     if (res) return res;
-    return {
-      error: "Unable to load user profile from FlatHunt API.",
-    };
+    return offlineUserProfileGuidance();
   },
 });

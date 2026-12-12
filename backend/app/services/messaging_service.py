@@ -176,8 +176,9 @@ def dispatch_approved_message(
 
 def verify_whatsapp_webhook_signature(raw_body: bytes, signature_header: Optional[str]) -> bool:
     app_secret = os.getenv("WHATSAPP_APP_SECRET", "").strip()
+    env = os.getenv("ENVIRONMENT", "development").strip().lower()
     if not app_secret:
-        return True
+        return env != "production"
     if not signature_header or not signature_header.startswith("sha256="):
         return False
     expected = "sha256=" + hmac.new(app_secret.encode("utf-8"), raw_body, hashlib.sha256).hexdigest()
@@ -200,6 +201,8 @@ def process_inbound_whatsapp_webhook(db: Session, payload: Dict[str, Any]) -> Li
                 body_text = ((incoming.get("text") or {}).get("body") or "").strip()
                 if not body_text or not tail:
                     continue
+                if ext_id and db.query(BrokerMessage).filter(BrokerMessage.delivery_id == ext_id).first():
+                    continue
 
                 outbound_match = (
                     db.query(BrokerMessage)
@@ -207,7 +210,12 @@ def process_inbound_whatsapp_webhook(db: Session, payload: Dict[str, Any]) -> Li
                     .order_by(BrokerMessage.id.desc())
                     .all()
                 )
-                matched_msg = next((m for m in outbound_match if _phone_tail10(m.recipient_phone) == tail), None)
+                phone_matches = [m for m in outbound_match if _phone_tail10(m.recipient_phone) == tail]
+                distinct_users = {m.user_id for m in phone_matches}
+                if len(distinct_users) > 1:
+                    logger.warning("Ambiguous inbound WhatsApp phone shared by multiple users; skipping auto-routing.")
+                    continue
+                matched_msg = phone_matches[0] if phone_matches else None
 
                 matched_user_id = matched_msg.user_id if matched_msg else None
                 matched_prop_id = matched_msg.property_id if matched_msg else None
@@ -215,7 +223,11 @@ def process_inbound_whatsapp_webhook(db: Session, payload: Dict[str, Any]) -> Li
 
                 if matched_user_id is None:
                     props = db.query(Property).filter(Property.contact_phone.isnot(None)).all()
-                    prop_match = next((p for p in props if _phone_tail10(p.contact_phone) == tail), None)
+                    prop_matches = [p for p in props if _phone_tail10(p.contact_phone) == tail]
+                    if len({p.user_id for p in prop_matches}) > 1:
+                        logger.warning("Ambiguous inbound WhatsApp property phone shared across users; skipping auto-routing.")
+                        continue
+                    prop_match = prop_matches[0] if prop_matches else None
                     if prop_match:
                         matched_user_id = prop_match.user_id
                         matched_prop_id = prop_match.id

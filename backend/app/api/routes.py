@@ -3,6 +3,7 @@ import hmac
 import io
 import json
 import os
+import re
 import secrets
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -49,6 +50,7 @@ from app.schemas.schemas import (
     AnalyseListingsRequest,
     ApprovalDecisionRequest,
     BulkUploadJsonRequest,
+    BulkWhatsAppParseRequest,
     ChatRequest,
     CommuteAnalyseRequest,
     CompareListingsRequest,
@@ -66,6 +68,7 @@ from app.schemas.schemas import (
     PropertyCreateInput,
     RegisterRequest,
     ResetPasswordRequest,
+    ShortlistToggleRequest,
     StaffDraftActionRequest,
     SupportEscalateRequest,
     TicketUpdateRequest,
@@ -81,6 +84,7 @@ from app.services.analysis_service import (
     parse_whatsapp_listing_text,
     property_to_dict,
     run_full_property_analysis,
+    split_bulk_whatsapp_listings,
 )
 from app.services.auth_service import (
     check_and_record_login_failure,
@@ -130,6 +134,7 @@ from app.services.storage_service import (
     sniff_image_mime,
     verify_signed_object_access,
 )
+from app.tools.commute_tools import compute_delivery_route_preview
 from app.tools.financial_tools import calculate_rental_cost
 from app.tools.image_tools import compute_image_phash, web_detect_image
 from app.tools.map_tools import (
@@ -142,6 +147,7 @@ from app.tools.map_tools import (
     validate_address,
 )
 from app.tools.pdf_tools import extract_image_agreement_text, extract_pdf_pages
+from app.tools.visit_planner_tools import build_visit_route_legs
 
 router = APIRouter(prefix="/api", tags=["FlatHunt AI"])
 
@@ -164,7 +170,9 @@ def _next_property_code(db: Session, user_id: int) -> str:
     return f"P{idx}"
 
 
-def _create_property_from_dict(db: Session, user_id: int, item: Dict[str, Any]) -> Property:
+def _create_property_from_dict(
+    db: Session, user_id: int, item: Dict[str, Any], skip_geocode: bool = False
+) -> Property:
     code = item.get("code") or _next_property_code(db, user_id)
     if db.query(Property).filter(Property.user_id == user_id, Property.code == code).first():
         code = _next_property_code(db, user_id)
@@ -189,7 +197,7 @@ def _create_property_from_dict(db: Session, user_id: int, item: Dict[str, Any]) 
     geocode_confidence = 1.0 if geocode_status == "exact" else 0.0
 
     address_query = item.get("full_address") or item.get("locality")
-    if (lat_val is None or lng_val is None) and address_query:
+    if not skip_geocode and (lat_val is None or lng_val is None) and address_query:
         geocoded = geocode_place(str(address_query), str(item.get("city") or ""), db=db)
         if geocoded:
             lat_val = geocoded[0]["lat"]
@@ -266,18 +274,22 @@ def readiness_check(
 @limiter.limit("30/minute")
 def maps_geocode(
     request: Request,
-    q: str = Query(..., min_length=2),
+    q: str = Query(default=""),
     city: Optional[str] = Query(default=None),
+    pincode: Optional[str] = Query(default=None),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    results = geocode_place(q, city=city, db=db)
+    if len(q.strip()) < 2 and len(re.sub(r"\D", "", pincode or "")) != 6:
+        raise HTTPException(status_code=422, detail="Provide at least 2 characters or a 6-digit PIN code.")
+    results = geocode_place(q, city=city, db=db, pincode=pincode)
     settings = load_settings()
     if settings.google_maps_server_key:
         record_api_usage(db, "google_maps", "geocode", 0.42, user_id=current_user.id)
         db.commit()
     return {
         "query": q,
+        "pincode": pincode,
         "resolved": len(results) > 0,
         "google_maps_live": bool(settings.google_maps_server_key),
         "results": results,
@@ -285,14 +297,30 @@ def maps_geocode(
 
 
 @router.get("/maps/autocomplete")
-@limiter.limit("30/minute")
+@limiter.limit("45/minute")
 def maps_autocomplete(
     request: Request,
-    q: str = Query(..., min_length=2),
+    q: str = Query(default=""),
     city: Optional[str] = Query(default=None),
+    pincode: Optional[str] = Query(default=None),
     current_user: User = Depends(get_current_user),
 ):
-    return {"suggestions": places_autocomplete(q, city=city)}
+    if len(q.strip()) < 2 and len(re.sub(r"\D", "", pincode or "")) != 6:
+        return {"suggestions": []}
+    return {"suggestions": places_autocomplete(q, city=city, pincode=pincode)}
+
+
+@router.get("/maps/suggest")
+@limiter.limit("20/minute")
+def maps_public_suggest(
+    request: Request,
+    q: str = Query(default=""),
+    city: Optional[str] = Query(default=None),
+    pincode: Optional[str] = Query(default=None),
+):
+    if len(q.strip()) < 2 and len(re.sub(r"\D", "", pincode or "")) != 6:
+        return {"suggestions": []}
+    return {"suggestions": places_autocomplete(q, city=city, pincode=pincode)}
 
 
 @router.get("/maps/validate")
@@ -326,6 +354,28 @@ def maps_nearby(
         "nearby": nearby_daily_needs(prop.lat, prop.lng),
         "street_view": get_street_view_metadata(prop.lat, prop.lng),
     }
+
+
+@router.get("/maps/route")
+@limiter.limit("60/minute")
+def maps_route_preview(
+    request: Request,
+    origin_lat: float = Query(..., ge=-90.0, le=90.0),
+    origin_lng: float = Query(..., ge=-180.0, le=180.0),
+    dest_lat: float = Query(..., ge=-90.0, le=90.0),
+    dest_lng: float = Query(..., ge=-180.0, le=180.0),
+    mode: str = Query(default="DRIVE"),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    return compute_delivery_route_preview(
+        origin_lat=origin_lat,
+        origin_lng=origin_lng,
+        dest_lat=dest_lat,
+        dest_lng=dest_lng,
+        travel_mode=mode,
+        db=db,
+    )
 
 
 @router.get("/jobs/{job_id}")
@@ -548,6 +598,12 @@ def update_preferences(
             prefs.preferred_bhk = body.preferred_bhk.strip().upper()
         if body.lease_months is not None:
             prefs.lease_months = body.lease_months
+        if body.sharing_with is not None:
+            prefs.sharing_with = body.sharing_with.strip()
+        if body.tenant_type is not None:
+            prefs.tenant_type = body.tenant_type.strip()
+        if body.dietary_preference is not None:
+            prefs.dietary_preference = body.dietary_preference.strip()
         if body.office_location is not None:
             resolved = resolve_office_coordinates(
                 office_location=body.office_location.strip(),
@@ -657,7 +713,7 @@ def get_dashboard(
     uid = current_user.id
     prefs = db.query(UserPreference).filter(UserPreference.user_id == uid).first()
     props = db.query(Property).filter(Property.user_id == uid).order_by(Property.id.asc()).all()
-    prop_dicts = [_serialize_listing_with_image_url(p) for p in props]
+    prop_dicts = [_serialize_listing_with_image_url(p, db=db) for p in props]
     dup_groups = db.query(DuplicateGroup).filter(DuplicateGroup.user_id == uid).all()
     visits = (
         db.query(PropertyVisit)
@@ -875,10 +931,36 @@ def delete_property(
     db.query(ApprovalRecord).filter(
         ApprovalRecord.property_id == prop.id, ApprovalRecord.user_id == current_user.id
     ).delete()
+    db.query(BrokerMessage).filter(
+        BrokerMessage.property_id == prop.id, BrokerMessage.user_id == current_user.id
+    ).delete()
+    db.query(RentalAgreement).filter(
+        RentalAgreement.property_id == prop.id, RentalAgreement.user_id == current_user.id
+    ).update({"property_id": None})
     db.delete(prop)
     db.commit()
     run_full_property_analysis(db, user_id=current_user.id)
     return {"status": "deleted", "property_id": property_id}
+
+
+@router.patch("/listings/{property_id}/shortlist")
+def toggle_property_shortlist(
+    property_id: int,
+    body: ShortlistToggleRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    prop = (
+        db.query(Property)
+        .filter(Property.id == property_id, Property.user_id == current_user.id)
+        .first()
+    )
+    if not prop:
+        raise HTTPException(status_code=404, detail="Listing not found")
+    prop.is_shortlisted = bool(body.is_shortlisted)
+    db.commit()
+    db.refresh(prop)
+    return {"listing": _serialize_listing_with_image_url(prop, db=db)}
 
 
 @router.post("/listings/upload")
@@ -965,11 +1047,12 @@ async def upload_listings(
                 raise HTTPException(status_code=400, detail="Malformed CSV file.")
             if len(df) > MAX_CSV_ROWS:
                 raise HTTPException(status_code=400, detail=f"CSV exceeds {MAX_CSV_ROWS} row limit.")
+            bulk_mode = len(df) > 10
             for _, row in df.iterrows():
                 row_dict = {k: (None if pd.isna(v) else v) for k, v in row.to_dict().items()}
                 if isinstance(row_dict.get("restrictions"), str):
                     row_dict["restrictions"] = [r.strip() for r in row_dict["restrictions"].split(",") if r.strip()]
-                prop = _create_property_from_dict(db, uid, row_dict)
+                prop = _create_property_from_dict(db, uid, row_dict, skip_geocode=bulk_mode)
                 created_ids.append(prop.id)
         elif fname.endswith(".json"):
             try:
@@ -979,18 +1062,23 @@ async def upload_listings(
             items = data.get("listings", data) if isinstance(data, dict) else data
             if not isinstance(items, list) or len(items) > MAX_CSV_ROWS:
                 raise HTTPException(status_code=400, detail=f"JSON must be an array of at most {MAX_CSV_ROWS} listings.")
+            bulk_mode = len(items) > 10
             for item in items:
                 if not isinstance(item, dict):
                     raise HTTPException(status_code=400, detail="Each listing item in JSON must be an object.")
-                prop = _create_property_from_dict(db, uid, item)
+                prop = _create_property_from_dict(db, uid, item, skip_geocode=bulk_mode)
                 created_ids.append(prop.id)
         else:
             raise HTTPException(status_code=400, detail="Supported file formats: .csv, .json, .jpg, .jpeg, .png, .webp")
 
     elif whatsapp_text:
-        parsed = parse_whatsapp_listing_text(whatsapp_text, source=source or "Broker WhatsApp")
-        prop = _create_property_from_dict(db, uid, parsed)
-        created_ids.append(prop.id)
+        parsed_items = split_bulk_whatsapp_listings(
+            whatsapp_text, source=source or "Broker WhatsApp", city_hint=current_user.destination_city or ""
+        )
+        bulk_mode = len(parsed_items) > 10
+        for parsed in parsed_items:
+            prop = _create_property_from_dict(db, uid, parsed, skip_geocode=bulk_mode)
+            created_ids.append(prop.id)
 
     elif payload_json:
         try:
@@ -998,8 +1086,9 @@ async def upload_listings(
         except Exception:
             raise HTTPException(status_code=400, detail="Malformed payload_json.")
         items = parsed_json if isinstance(parsed_json, list) else parsed_json.get("listings", [parsed_json])
+        bulk_mode = len(items) > 10
         for item in items[:MAX_CSV_ROWS]:
-            prop = _create_property_from_dict(db, uid, item)
+            prop = _create_property_from_dict(db, uid, item, skip_geocode=bulk_mode)
             created_ids.append(prop.id)
     else:
         raise HTTPException(status_code=400, detail="Provide a CSV/JSON/image file, payload_json, or whatsapp_text")
@@ -1012,6 +1101,21 @@ async def upload_listings(
             bg_db = SessionLocal()
             try:
                 update_job_status(job_id, "running", progress=1)
+                bg_props = bg_db.query(Property).filter(Property.user_id == uid, Property.id.in_(created_ids)).all()
+                for idx, bp in enumerate(bg_props, start=1):
+                    if bp.lat is None or bp.lng is None:
+                        q_addr = bp.full_address or bp.locality
+                        if q_addr:
+                            geocoded = geocode_place(str(q_addr), str(bp.city or ""), db=bg_db)
+                            if geocoded:
+                                bp.lat = geocoded[0]["lat"]
+                                bp.lng = geocoded[0]["lng"]
+                                bp.geocode_status = geocoded[0].get("geocode_status", "approximate")
+                                bp.geocode_provider = geocoded[0].get("provider")
+                                bp.geocode_confidence = float(geocoded[0].get("confidence", 0.7))
+                    if idx % 20 == 0:
+                        update_job_status(job_id, "running", progress=idx)
+                bg_db.commit()
                 summary = run_full_property_analysis(bg_db, user_id=uid, property_ids=created_ids)
                 update_job_status(job_id, "completed", progress=len(created_ids), result=summary)
             except Exception as exc:
@@ -1021,7 +1125,7 @@ async def upload_listings(
 
         job_id = submit_background_job(uid, "bulk_listing_analysis", len(created_ids), _run_bg_analysis)
         created_props = [
-            _serialize_listing_with_image_url(p)
+            _serialize_listing_with_image_url(p, db=db)
             for p in db.query(Property).filter(Property.user_id == uid, Property.id.in_(created_ids)).all()
         ]
         return {
@@ -1033,7 +1137,7 @@ async def upload_listings(
 
     analysis_summary = run_full_property_analysis(db, user_id=uid)
     created_props = [
-        _serialize_listing_with_image_url(p)
+        _serialize_listing_with_image_url(p, db=db)
         for p in db.query(Property).filter(Property.user_id == uid, Property.id.in_(created_ids)).all()
     ]
     return {
@@ -1163,6 +1267,67 @@ def upload_whatsapp_listing(
     return {"listing": _serialize_listing_with_image_url(prop, db=db), "analysis": analysis_summary}
 
 
+@router.post("/listings/bulk-whatsapp")
+def upload_bulk_whatsapp_listings(
+    body: BulkWhatsAppParseRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    if not body.raw_text or not body.raw_text.strip():
+        raise HTTPException(status_code=400, detail="Paste at least one WhatsApp or portal listing message.")
+    city_hint = body.city_hint or current_user.destination_city or ""
+    parsed_items = split_bulk_whatsapp_listings(body.raw_text, source=body.source, city_hint=city_hint)
+    if not body.save_directly:
+        return {"parsed_count": len(parsed_items), "listings": parsed_items}
+
+    uid = current_user.id
+    bulk_mode = len(parsed_items) > 10
+    created_ids: List[int] = []
+    for item in parsed_items:
+        prop = _create_property_from_dict(db, uid, item, skip_geocode=bulk_mode)
+        created_ids.append(prop.id)
+    db.commit()
+
+    if bulk_mode:
+        def _run_bg_wa(job_id: str) -> None:
+            from app.database.db import SessionLocal
+
+            bg_db = SessionLocal()
+            try:
+                update_job_status(job_id, "running", progress=1)
+                bg_props = bg_db.query(Property).filter(Property.user_id == uid, Property.id.in_(created_ids)).all()
+                for idx, bp in enumerate(bg_props, start=1):
+                    if bp.lat is None or bp.lng is None:
+                        q_addr = bp.full_address or bp.locality
+                        if q_addr:
+                            geocoded = geocode_place(str(q_addr), str(bp.city or ""), db=bg_db)
+                            if geocoded:
+                                bp.lat = geocoded[0]["lat"]
+                                bp.lng = geocoded[0]["lng"]
+                                bp.geocode_status = geocoded[0].get("geocode_status", "approximate")
+                                bp.geocode_provider = geocoded[0].get("provider")
+                                bp.geocode_confidence = float(geocoded[0].get("confidence", 0.7))
+                    if idx % 20 == 0:
+                        update_job_status(job_id, "running", progress=idx)
+                bg_db.commit()
+                summary = run_full_property_analysis(bg_db, user_id=uid, property_ids=created_ids)
+                update_job_status(job_id, "completed", progress=len(created_ids), result=summary)
+            except Exception as exc:
+                update_job_status(job_id, "failed", error=str(exc))
+            finally:
+                bg_db.close()
+
+        job_id = submit_background_job(uid, "bulk_whatsapp_analysis", len(created_ids), _run_bg_wa)
+        return {"created_count": len(created_ids), "job_id": job_id, "analysis": {"status": "queued", "job_id": job_id}}
+
+    analysis_summary = run_full_property_analysis(db, user_id=uid)
+    created_props = [
+        _serialize_listing_with_image_url(p, db=db)
+        for p in db.query(Property).filter(Property.user_id == uid, Property.id.in_(created_ids)).all()
+    ]
+    return {"created_count": len(created_props), "created_listings": created_props, "analysis": analysis_summary}
+
+
 @router.post("/listings/bulk-json")
 def upload_bulk_json(
     body: BulkUploadJsonRequest,
@@ -1172,13 +1337,14 @@ def upload_bulk_json(
     if len(body.listings) > MAX_CSV_ROWS:
         raise HTTPException(status_code=400, detail=f"Bulk upload exceeds {MAX_CSV_ROWS} listings.")
     created_ids = []
+    bulk_mode = len(body.listings) > 10
     for item in body.listings:
-        prop = _create_property_from_dict(db, current_user.id, item.model_dump())
+        prop = _create_property_from_dict(db, current_user.id, item.model_dump(), skip_geocode=bulk_mode)
         created_ids.append(prop.id)
     db.commit()
     analysis_summary = run_full_property_analysis(db, user_id=current_user.id)
     created_props = [
-        _serialize_listing_with_image_url(p)
+        _serialize_listing_with_image_url(p, db=db)
         for p in db.query(Property).filter(Property.user_id == current_user.id, Property.id.in_(created_ids)).all()
     ]
     return {"created_count": len(created_props), "created_listings": created_props, "analysis": analysis_summary}
@@ -1200,7 +1366,7 @@ def analyse_listings_endpoint(
         run_commute=body.run_commute,
     )
     props = [
-        _serialize_listing_with_image_url(p)
+        _serialize_listing_with_image_url(p, db=db)
         for p in db.query(Property).filter(Property.user_id == uid).order_by(Property.suitability_score.desc()).all()
     ]
     return {"summary": summary, "listings": props}
@@ -1225,7 +1391,7 @@ def compare_listings(
     if len(props) < 2:
         raise HTTPException(status_code=400, detail="Select at least 2 properties to compare")
 
-    dicts = [_serialize_listing_with_image_url(p) for p in props]
+    dicts = [_serialize_listing_with_image_url(p, db=db) for p in props]
     agreements = db.query(RentalAgreement).filter(RentalAgreement.user_id == uid).all()
     ag_by_prop = {ag.property_id: ag for ag in agreements if ag.property_id}
 
@@ -1267,6 +1433,11 @@ def finance_calculate(
             painting_deduction_months=prop.painting_deduction_months,
             lock_in_months=prop.lock_in_months,
             lease_months=body.lease_months,
+            monthly_utilities=body.monthly_utilities,
+            moving_cost=body.moving_cost,
+            monthly_commute_cost=body.monthly_commute_cost,
+            flatmate_count=body.flatmate_count,
+            flatmate_joins_month=body.flatmate_joins_month,
         )
         return {"property_code": prop.code, "title": prop.title, **res}
 
@@ -1280,6 +1451,11 @@ def finance_calculate(
         painting_deduction_months=body.painting_deduction_months,
         lock_in_months=body.lock_in_months,
         lease_months=body.lease_months,
+        monthly_utilities=body.monthly_utilities,
+        moving_cost=body.moving_cost,
+        monthly_commute_cost=body.monthly_commute_cost,
+        flatmate_count=body.flatmate_count,
+        flatmate_joins_month=body.flatmate_joins_month,
     )
 
 
@@ -1401,12 +1577,13 @@ async def upload_agreement_pdf(
             detail="Could not extract readable text from the uploaded file. Configure OCR (Google Cloud Vision or Anthropic API key) for scanned documents.",
         )
 
+    prop = None
     if property_id:
         prop = db.query(Property).filter(Property.id == property_id, Property.user_id == uid).first()
         if not prop:
             raise HTTPException(status_code=404, detail="Linked property not found")
 
-    analysis = analyse_agreement(raw_text)
+    analysis = analyse_agreement(raw_text, city=(prop.city if prop and prop.city else current_user.destination_city or ""))
     ag = RentalAgreement(
         user_id=uid,
         property_id=property_id,
@@ -1478,6 +1655,7 @@ def analyse_agreement_endpoint(
 ):
     uid = current_user.id
     settings = load_settings()
+    ag = None
     if body.agreement_id:
         ag = (
             db.query(RentalAgreement)
@@ -1494,7 +1672,17 @@ def analyse_agreement_endpoint(
     else:
         raise HTTPException(status_code=400, detail="Provide agreement_id or raw_text")
 
-    analysis = analyse_agreement(raw_text)
+    target_city = current_user.destination_city or ""
+    if ag and ag.property_id:
+        linked = db.query(Property).filter(Property.id == ag.property_id, Property.user_id == uid).first()
+        if linked and linked.city:
+            target_city = linked.city
+    elif body.property_id:
+        linked = db.query(Property).filter(Property.id == body.property_id, Property.user_id == uid).first()
+        if linked and linked.city:
+            target_city = linked.city
+
+    analysis = analyse_agreement(raw_text, city=target_city)
 
     if body.raw_text and not body.agreement_id:
         ag = RentalAgreement(
@@ -1530,6 +1718,27 @@ def analyse_agreement_endpoint(
         agreement_id = ag.id
     else:
         agreement_id = body.agreement_id
+        if ag:
+            ag.overall_risk = analysis["overall_risk"]
+            ag.summary = analysis["summary"]
+            ag.questions_for_landlord = analysis["questions_for_landlord"]
+            ag.analysis_mode = analysis["analysis_mode"]
+            db.query(ExtractedClause).filter(ExtractedClause.agreement_id == ag.id).delete()
+            for cl in analysis["clauses"]:
+                db.add(
+                    ExtractedClause(
+                        agreement_id=ag.id,
+                        category=cl["category"],
+                        original_clause=cl["original_clause"],
+                        plain_explanation=cl["plain_explanation"],
+                        risk_level=cl["risk_level"],
+                        why_it_matters=cl["why_it_matters"],
+                        suggested_clarification=cl["suggested_clarification"],
+                        suggested_negotiation_wording=cl["suggested_negotiation_wording"],
+                        page_number=cl.get("page_number"),
+                    )
+                )
+            db.commit()
 
     return {"agreement_id": agreement_id, "title": title, **analysis}
 
@@ -1548,17 +1757,28 @@ def analyse_commute_endpoint(
         props = query.order_by(Property.id.asc()).all()
 
     prefs = db.query(UserPreference).filter(UserPreference.user_id == uid).first()
-    office_name = prefs.office_location if prefs else body.office_name
-    office_lat = prefs.office_lat if prefs else body.office_lat
-    office_lng = prefs.office_lng if prefs else body.office_lng
+    office_name = body.office_name if body.office_name is not None else (prefs.office_location if prefs else "Workplace")
+    office_lat = body.office_lat if body.office_lat is not None else (prefs.office_lat if prefs else None)
+    office_lng = body.office_lng if body.office_lng is not None else (prefs.office_lng if prefs else None)
 
-    prop_dicts = [_serialize_listing_with_image_url(p) for p in props]
+    prop_dicts = [_serialize_listing_with_image_url(p, db=db) for p in props]
     results = analyse_commutes_for_properties(
         prop_dicts,
         office_lat=office_lat,
         office_lng=office_lng,
         office_name=office_name,
+        db=db,
+        include_road_geometry=body.include_road_geometry,
     )
+    prop_by_id = {p.id: p for p in props}
+    for row in results:
+        p = prop_by_id.get(row["property_id"])
+        if p:
+            p.commute_summary = {
+                k: v for k, v in row.items()
+                if k not in ("property_id", "code", "title", "locality", "lat", "lng", "geocode_status", "claimed_commute_text")
+            }
+    db.commit()
     settings = load_settings()
     return {
         "office": {"name": office_name, "lat": office_lat, "lng": office_lng},
@@ -1573,6 +1793,7 @@ def get_visits(
     db: Session = Depends(get_db),
 ):
     uid = current_user.id
+    prefs = db.query(UserPreference).filter(UserPreference.user_id == uid).first()
     visits = (
         db.query(PropertyVisit)
         .filter(PropertyVisit.user_id == uid)
@@ -1580,7 +1801,7 @@ def get_visits(
         .all()
     )
     props = {
-        p.id: _serialize_listing_with_image_url(p)
+        p.id: _serialize_listing_with_image_url(p, db=db)
         for p in db.query(Property).filter(Property.user_id == uid).all()
     }
 
@@ -1593,6 +1814,8 @@ def get_visits(
             "code": p.get("code"),
             "title": p.get("title"),
             "locality": p.get("locality"),
+            "lat": p.get("lat"),
+            "lng": p.get("lng"),
             "monthly_rent": p.get("monthly_rent"),
             "suitability_score": p.get("suitability_score"),
             "risk_level": p.get("risk_level"),
@@ -1622,7 +1845,20 @@ def get_visits(
 
     saturday = [_serialize(v) for v in visits if v.day_label == "Saturday"]
     sunday = [_serialize(v) for v in visits if v.day_label == "Sunday"]
-    return {"saturday": saturday, "sunday": sunday, "total": len(visits)}
+    start_lat = prefs.office_lat if prefs else None
+    start_lng = prefs.office_lng if prefs else None
+    return {
+        "office": {
+            "name": prefs.office_location if prefs else "",
+            "lat": start_lat,
+            "lng": start_lng,
+        },
+        "saturday": saturday,
+        "sunday": sunday,
+        "saturday_route_legs": build_visit_route_legs(saturday, start_lat=start_lat, start_lng=start_lng, db=db),
+        "sunday_route_legs": build_visit_route_legs(sunday, start_lat=start_lat, start_lng=start_lng, db=db),
+        "total": len(visits),
+    }
 
 
 @router.post("/visits/generate")
@@ -2054,6 +2290,9 @@ def create_or_decide_approval(
         )
         if not record:
             raise HTTPException(status_code=404, detail="Approval record not found")
+        if body.decision not in ("approved", "rejected", "pending"):
+            raise HTTPException(status_code=400, detail="Decision must be approved, rejected, or pending")
+        already_approved = record.decision == "approved"
         record.decision = body.decision
         record.reviewer_note = body.reviewer_note
         record.decided_at = datetime.now(timezone.utc)
@@ -2070,13 +2309,16 @@ def create_or_decide_approval(
             )
             if msg:
                 if body.decision == "approved":
-                    delivery_result = dispatch_approved_message(
-                        msg,
-                        edited_text=body.edited_text,
-                        channel=body.channel,
-                        recipient_phone=body.recipient_phone,
-                        recipient_email=body.recipient_email,
-                    )
+                    if already_approved and msg.status == "sent":
+                        delivery_result = {"status": "already_sent", "channel": msg.channel, "external_id": msg.delivery_id}
+                    else:
+                        delivery_result = dispatch_approved_message(
+                            msg,
+                            edited_text=body.edited_text,
+                            channel=body.channel,
+                            recipient_phone=body.recipient_phone,
+                            recipient_email=body.recipient_email,
+                        )
                 else:
                     msg.status = body.decision
 
@@ -2518,13 +2760,14 @@ def delete_my_account(
     db.query(BrokerOwner).filter(BrokerOwner.user_id == uid).delete()
     db.query(BackgroundJob).filter(BackgroundJob.user_id == uid).delete()
     db.query(Membership).filter(Membership.user_id == uid).delete()
+    db.query(ApiUsageEvent).filter(ApiUsageEvent.user_id == uid).delete()
     db.query(RefreshToken).filter(RefreshToken.user_id == uid).delete()
     db.query(AuthActionToken).filter(AuthActionToken.user_id == uid).delete()
     db.query(UserPreference).filter(UserPreference.user_id == uid).delete()
     db.delete(current_user)
     db.commit()
-    response.delete_cookie("flathunt_refresh", path="/")
-    response.delete_cookie("flathunt_csrf", path="/")
+    response.delete_cookie("flathunt_refresh_token", path="/")
+    response.delete_cookie("flathunt_csrf_token", path="/")
     return {"status": "account_deleted"}
 
 

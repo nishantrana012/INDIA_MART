@@ -13,6 +13,8 @@ import {
   MessageSquarePlus,
   Plus,
   Search,
+  Send,
+  Star,
   Trash2,
   Upload,
 } from "lucide-react";
@@ -71,6 +73,7 @@ export default function ListingsPage() {
   const [listings, setListings] = useState<PropertyListing[]>([]);
   const [search, setSearch] = useState("");
   const [riskFilter, setRiskFilter] = useState("ALL");
+  const [shortlistedOnly, setShortlistedOnly] = useState(false);
   const [sortBy, setSortBy] = useState("suitability");
   const [selectedIds, setSelectedIds] = useState<number[]>([]);
   const [activeListing, setActiveListing] = useState<PropertyListing | null>(null);
@@ -78,6 +81,7 @@ export default function ListingsPage() {
   const [parsedDraft, setParsedDraft] = useState<ParsedDraftState | null>(null);
   const [uploadTab, setUploadTab] = useState<"none" | "whatsapp" | "screenshot" | "file" | "manual" | "image">("none");
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const [jobProgress, setJobProgress] = useState<{ progress: number; total: number; status: string } | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [propertyThread, setPropertyThread] = useState<ThreadMessage[]>([]);
 
@@ -92,28 +96,63 @@ export default function ListingsPage() {
   });
 
   const loadListings = useCallback(async () => {
-    const params = new URLSearchParams();
-    if (search) params.set("search", search);
-    if (riskFilter !== "ALL") params.set("risk", riskFilter);
-    params.set("sort_by", sortBy);
-    const res = await apiFetch<{ listings: PropertyListing[] }>(`/api/listings?${params.toString()}`);
-    setListings(res.listings);
-    if (!activeListing && res.listings.length > 0) {
-      setActiveListing(res.listings[0]);
-    }
-  }, [search, riskFilter, sortBy, activeListing]);
-
-  useEffect(() => {
-    let cancelled = false;
-    void (async () => {
+    try {
       const params = new URLSearchParams();
       if (search) params.set("search", search);
       if (riskFilter !== "ALL") params.set("risk", riskFilter);
       params.set("sort_by", sortBy);
       const res = await apiFetch<{ listings: PropertyListing[] }>(`/api/listings?${params.toString()}`);
-      if (!cancelled) {
-        setListings(res.listings);
-        setActiveListing((prev) => prev ?? (res.listings[0] || null));
+      setListings(res.listings);
+      setActiveListing((prev) =>
+        prev ? res.listings.find((x) => x.id === prev.id) || res.listings[0] || null : res.listings[0] || null
+      );
+    } catch (err) {
+      setStatusMessage(err instanceof Error ? err.message : "Failed to load listings.");
+    }
+  }, [search, riskFilter, sortBy]);
+
+  const pollBackgroundJob = async (jobId: string, createdCount: number) => {
+    setJobProgress({ progress: 0, total: createdCount, status: "queued" });
+    for (let attempt = 0; attempt < 45; attempt++) {
+      await new Promise((r) => setTimeout(r, 1200));
+      try {
+        const job = await apiFetch<{ status: string; progress: number; total: number; error?: string }>(
+          `/api/jobs/${jobId}`
+        );
+        setJobProgress({ progress: job.progress, total: job.total, status: job.status });
+        if (job.status === "completed") {
+          setJobProgress(null);
+          setStatusMessage(`Background triage complete: analysed all ${job.total} listings and updated your top shortlist.`);
+          await loadListings();
+          return;
+        }
+        if (job.status === "failed") {
+          setJobProgress(null);
+          setStatusMessage(job.error || "Background analysis failed.");
+          return;
+        }
+      } catch {
+        break;
+      }
+    }
+    setJobProgress(null);
+  };
+
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      try {
+        const params = new URLSearchParams();
+        if (search) params.set("search", search);
+        if (riskFilter !== "ALL") params.set("risk", riskFilter);
+        params.set("sort_by", sortBy);
+        const res = await apiFetch<{ listings: PropertyListing[] }>(`/api/listings?${params.toString()}`);
+        if (!cancelled) {
+          setListings(res.listings);
+          setActiveListing((prev) => prev ?? (res.listings[0] || null));
+        }
+      } catch (err) {
+        if (!cancelled) setStatusMessage(err instanceof Error ? err.message : "Failed to load listings.");
       }
     })();
     return () => {
@@ -130,17 +169,82 @@ export default function ListingsPage() {
       const fd = new FormData();
       fd.append("file", file);
       fd.append("source", file.name.endsWith(".csv") ? "CSV Upload" : "JSON Upload");
-      const res = await apiFetch<{ created_count: number }>("/api/listings/upload", {
+      const res = await apiFetch<{ created_count: number; job_id?: string }>("/api/listings/upload", {
         method: "POST",
         body: fd,
       });
-      setStatusMessage(`Uploaded and analysed ${res.created_count} listing(s) from ${file.name}.`);
       setUploadTab("none");
-      await loadListings();
+      if (res.job_id) {
+        setStatusMessage(`Uploaded ${res.created_count} listings from ${file.name}; running background AI triage...`);
+        await loadListings();
+        void pollBackgroundJob(res.job_id, res.created_count);
+      } else {
+        setStatusMessage(`Uploaded and analysed ${res.created_count} listing(s) from ${file.name}.`);
+        await loadListings();
+      }
     } catch (err) {
       setStatusMessage(err instanceof Error ? err.message : "Upload failed.");
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  const handleBulkWhatsappImport = async () => {
+    if (!whatsappText.trim()) return;
+    setSubmitting(true);
+    setStatusMessage(null);
+    try {
+      const res = await apiFetch<{ created_count: number; job_id?: string }>("/api/listings/bulk-whatsapp", {
+        method: "POST",
+        body: JSON.stringify({ raw_text: whatsappText, source: "Broker WhatsApp", save_directly: true }),
+      });
+      setWhatsappText("");
+      setUploadTab("none");
+      if (res.job_id) {
+        setStatusMessage(`Parsed ${res.created_count} WhatsApp/portal listings; running background triage...`);
+        await loadListings();
+        void pollBackgroundJob(res.job_id, res.created_count);
+      } else {
+        setStatusMessage(`Imported and analysed ${res.created_count} WhatsApp listing(s).`);
+        await loadListings();
+      }
+    } catch (err) {
+      setStatusMessage(err instanceof Error ? err.message : "Bulk WhatsApp import failed.");
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleToggleShortlist = async (item: PropertyListing) => {
+    try {
+      await apiFetch(`/api/listings/${item.id}/shortlist`, {
+        method: "PATCH",
+        body: JSON.stringify({ is_shortlisted: !item.is_shortlisted }),
+      });
+      await loadListings();
+    } catch (err) {
+      setStatusMessage(err instanceof Error ? err.message : "Failed to update shortlist.");
+    }
+  };
+
+  const handleDraftMessageForListing = async (item: PropertyListing) => {
+    try {
+      const scenario = item.token_demanded > 0 ? "token_pushback" : "verify_owner";
+      const res = await apiFetch<{ approval_id: number }>("/api/messages/draft", {
+        method: "POST",
+        body: JSON.stringify({
+          property_id: item.id,
+          scenario,
+          recipient_phone: item.contact_phone,
+        }),
+      });
+      setStatusMessage(
+        `Queued ${scenario.replace("_", " ")} draft for [${item.code}] (Approval #${res.approval_id}). Review & approve in AI Analysis & Safety.`
+      );
+      const threadRes = await apiFetch<{ messages: ThreadMessage[] }>(`/api/messages?property_id=${item.id}`);
+      setPropertyThread(threadRes.messages);
+    } catch (err) {
+      setStatusMessage(err instanceof Error ? err.message : "Failed to draft message.");
     }
   };
 
@@ -402,9 +506,20 @@ export default function ListingsPage() {
                 onChange={(e) => setWhatsappText(e.target.value)}
                 placeholder='e.g. "Sir one owner flat 2BHK in Brookefield Rs 27,500, 10 mins from tech park, 1 month brokerage, pay ₹10,000 token today"'
               />
-              <Button type="submit" size="sm" disabled={submitting}>
-                Extract & Preview Fields
-              </Button>
+              <div className="flex flex-wrap gap-2">
+                <Button type="submit" size="sm" disabled={submitting}>
+                  Preview Single Listing
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={submitting || !whatsappText.trim()}
+                  onClick={() => void handleBulkWhatsappImport()}
+                >
+                  Bulk Split & Import Multi-Listing Dump
+                </Button>
+              </div>
             </form>
           </CardContent>
         </Card>
@@ -596,10 +711,21 @@ export default function ListingsPage() {
             <Input
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search locality, code (A–L), or keyword..."
+              placeholder="Search locality, listing code, or keyword..."
               className="pl-9"
             />
           </div>
+          <button
+            type="button"
+            onClick={() => setShortlistedOnly((v) => !v)}
+            className={`h-9 rounded-lg border px-3 text-xs font-medium cursor-pointer ${
+              shortlistedOnly
+                ? "bg-indigo-600 text-white border-indigo-600"
+                : "bg-white text-slate-700 border-slate-200 hover:bg-slate-50"
+            }`}
+          >
+            ★ Shortlisted Only
+          </button>
           <select
             value={riskFilter}
             onChange={(e) => setRiskFilter(e.target.value)}
@@ -633,10 +759,31 @@ export default function ListingsPage() {
         )}
       </div>
 
+      {jobProgress && (
+        <div className="rounded-xl border border-indigo-200 bg-indigo-50 px-4 py-3 text-xs text-indigo-900 space-y-1.5">
+          <div className="flex justify-between font-medium">
+            <span>Background Bulk Triage ({jobProgress.status})</span>
+            <span>
+              {jobProgress.progress} / {jobProgress.total}
+            </span>
+          </div>
+          <div className="h-2 rounded-full bg-indigo-100 overflow-hidden">
+            <div
+              className="h-full bg-indigo-600 transition-all"
+              style={{
+                width: `${jobProgress.total ? Math.min(100, Math.round((jobProgress.progress / jobProgress.total) * 100)) : 20}%`,
+              }}
+            />
+          </div>
+        </div>
+      )}
+
       {/* Listings Grid + Details Panel */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         <div className="lg:col-span-2 space-y-3">
-          {listings.map((item) => {
+          {listings
+            .filter((item) => !shortlistedOnly || item.is_shortlisted)
+            .map((item) => {
             const imgUrl = propertyImageUrl(item.signed_image_url, item.image_path);
             const isSelected = selectedIds.includes(item.id);
             const isActive = activeListing?.id === item.id;
@@ -718,11 +865,21 @@ export default function ListingsPage() {
                         />
                         Select to compare
                       </label>
-                      {item.is_shortlisted && (
-                        <Badge className="bg-indigo-50 text-indigo-700 border-indigo-200">
-                          Shortlisted
-                        </Badge>
-                      )}
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void handleToggleShortlist(item);
+                        }}
+                        className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-medium border cursor-pointer ${
+                          item.is_shortlisted
+                            ? "bg-indigo-50 text-indigo-700 border-indigo-200"
+                            : "bg-white text-slate-500 border-slate-200 hover:bg-slate-50"
+                        }`}
+                      >
+                        <Star className={`h-3 w-3 ${item.is_shortlisted ? "fill-indigo-600 text-indigo-600" : ""}`} />
+                        {item.is_shortlisted ? "Shortlisted" : "Shortlist"}
+                      </button>
                     </div>
                   </div>
                 </CardContent>
@@ -861,6 +1018,16 @@ export default function ListingsPage() {
                       className="block w-full text-[11px] text-slate-600"
                     />
                   </div>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => void handleDraftMessageForListing(activeListing)}
+                    title="Draft HITL inquiry or refusal message"
+                  >
+                    <Send className="h-3.5 w-3.5" />
+                    Draft Reply
+                  </Button>
                   <Button
                     type="button"
                     size="sm"

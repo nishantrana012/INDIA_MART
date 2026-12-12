@@ -71,13 +71,16 @@ def _deterministic_chunk_clauses(chunk_text: str, page_number: int) -> List[Dict
     clauses: List[Dict[str, Any]] = []
 
     if "lock-in" in lower or "lock in" in lower:
-        has_11_lockin = "11" in lower and ("lock-in" in lower or "lock in" in lower)
+        has_11_lockin = bool(re.search(r"\b11\b", lower)) and ("lock-in" in lower or "lock in" in lower)
+        has_notice = "notice" in lower
         clauses.append(
             {
                 "category": "Lock-in & Notice Period Ambiguity",
                 "original_clause": _extract_matching_lines(text, ["lock-in", "lock in", "notice"]),
                 "plain_explanation": (
-                    "Imposes a mandatory lock-in period that restricts early exit even if a separate notice clause exists."
+                    "Combines an 11-month lock-in with a 1-month notice clause: during lock-in, you cannot exit penalty-free with just 1 month's notice."
+                    if (has_11_lockin and has_notice)
+                    else "Imposes a mandatory lock-in period that restricts early exit even if a separate notice clause exists."
                 ),
                 "risk_level": "HIGH" if has_11_lockin else "MEDIUM",
                 "why_it_matters": (
@@ -93,7 +96,13 @@ def _deterministic_chunk_clauses(chunk_text: str, page_number: int) -> List[Dict
             }
         )
 
-    if "revise rent" in lower or "escalation" in lower or "10%" in lower or "increase" in lower:
+    has_escalation_risk = (
+        "revise rent" in lower
+        or "escalation" in lower
+        or "10%" in lower
+        or ("increase" in lower and "shall not increase" not in lower and "no increase" not in lower)
+    )
+    if has_escalation_risk:
         clauses.append(
             {
                 "category": "Mid-Term Rent Escalation",
@@ -109,7 +118,12 @@ def _deterministic_chunk_clauses(chunk_text: str, page_number: int) -> List[Dict
             }
         )
 
-    if "painting" in lower or "deducted" in lower or "wear and tear" in lower:
+    has_deduction_clause = (
+        "painting" in lower
+        or "wear and tear" in lower
+        or ("deducted" in lower and "shall not be deducted" not in lower)
+    )
+    if has_deduction_clause:
         two_months = "2 (two) months" in lower or "2 months" in lower or "two months" in lower
         clauses.append(
             {
@@ -168,7 +182,11 @@ def _deterministic_chunk_clauses(chunk_text: str, page_number: int) -> List[Dict
             }
         )
 
-    if "repairs" in lower or "500" in lower or "structural" in lower:
+    has_repair_trap = (
+        ("repairs" in lower and ("structural" in lower or "tenant" in lower or "500" in lower))
+        or ("structural" in lower and "tenant" in lower)
+    )
+    if has_repair_trap:
         clauses.append(
             {
                 "category": "Repairs & Maintenance Cap",
@@ -195,6 +213,38 @@ def _deterministic_chunk_clauses(chunk_text: str, page_number: int) -> List[Dict
                 "suggested_clarification": "Make notice mutual and require 24h advance written notice for entry.",
                 "suggested_negotiation_wording": (
                     '"Notice period shall be mutual (1 month on either side after lock-in). Any Owner inspection shall require at least 24 hours\' prior written notice."'
+                ),
+                "page_number": page_number,
+            }
+        )
+
+    if any(k in lower for k in ["sublet", "flatmate", "co-tenant", "guest", "bachelor", "visitor"]):
+        clauses.append(
+            {
+                "category": "Flatmate, Co-Tenant & Visitor Terms",
+                "original_clause": _extract_matching_lines(text, ["sublet", "flatmate", "co-tenant", "guest", "visitor"]),
+                "plain_explanation": "Restricts adding a flatmate later, overnight guests, or co-tenancy without prior written consent.",
+                "risk_level": "MEDIUM",
+                "why_it_matters": "If a flatmate joins later, an anti-subletting or guest clause can block move-in or trigger surcharges.",
+                "suggested_clarification": "Name both co-tenants or include written approval to add 1 flatmate at no extra rent.",
+                "suggested_negotiation_wording": (
+                    '"The Tenant may share the 2BHK premises with one named co-tenant/flatmate upon submitting KYC documents to the Owner, without any additional rent or occupancy surcharge."'
+                ),
+                "page_number": page_number,
+            }
+        )
+
+    if any(k in lower for k in ["move-in", "move in", "society transfer", "police verification"]):
+        clauses.append(
+            {
+                "category": "Society Move-In & Police Verification Fees",
+                "original_clause": _extract_matching_lines(text, ["move-in", "move in", "society", "police verification"]),
+                "plain_explanation": "References society move-in/move-out charges or police verification compliance.",
+                "risk_level": "MEDIUM",
+                "why_it_matters": "Many gated societies charge ₹2,000–₹10,000 non-refundable move-in/shifting fees.",
+                "suggested_clarification": "Clarify whether Owner or Tenant bears society shifting fees and who submits police verification.",
+                "suggested_negotiation_wording": (
+                    '"One-time society move-in/NOC charges above ₹1,500 shall be borne by the Owner; standard police verification forms shall be co-signed by both parties."'
                 ),
                 "page_number": page_number,
             }
@@ -267,9 +317,20 @@ def analyse_agreement(raw_text: str, city: str = "") -> Dict[str, Any]:
             if cl["risk_level"] in ("HIGH", "MEDIUM"):
                 questions.append(f"[Page {cl.get('page_number', 1)}] {cl['suggested_clarification']}")
 
+    raw_lower = raw_text.lower()
+    if "pan" not in raw_lower:
+        questions.append(
+            "Will the Owner provide their PAN and monthly rent receipts so you can claim HRA tax exemption (mandatory if annual rent exceeds ₹1,00,000)?"
+        )
+
     high_count = sum(1 for c in all_clauses if c.get("risk_level") == "HIGH")
     med_count = sum(1 for c in all_clauses if c.get("risk_level") == "MEDIUM")
-    overall_risk = "HIGH" if high_count >= 1 else ("MEDIUM" if med_count >= 1 else "LOW")
+    all_unknown = all(c.get("risk_level") == "UNKNOWN" for c in all_clauses)
+    overall_risk = (
+        "UNKNOWN"
+        if (not raw_text.strip() or all_unknown)
+        else ("HIGH" if high_count >= 1 else ("MEDIUM" if med_count >= 1 else "LOW"))
+    )
 
     summary = (
         f"Covered {len(all_pages)} page(s) across {len(chunks)} chunk(s). "

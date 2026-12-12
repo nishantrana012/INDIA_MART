@@ -67,9 +67,13 @@ export default defineWorkflowTool({
       decision,
       listing_code,
       amount_inr,
+      suggested_refusal_reply:
+        decision === "rejected"
+          ? `Thank you for sharing the details for Listing ${listing_code}. I cannot transfer ₹${amount_inr.toLocaleString("en-IN")} before visiting the flat in person, verifying original ownership documents, and receiving written refund terms. Let's schedule a weekend visit.`
+          : undefined,
       message:
         decision === "rejected"
-          ? "Token request blocked. Draft a polite verification & weekend-visit message instead."
+          ? "Token request blocked. Use suggested_refusal_reply or call send_broker_message for approval."
           : "Marked verified by tenant. Proceed only with written receipt and agreement.",
     };
   },

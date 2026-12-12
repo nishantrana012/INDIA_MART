@@ -6,6 +6,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { NotificationSettingsCard } from "@/components/notification-settings";
+import { Textarea } from "@/components/ui/input";
 import { apiFetch, propertyImageUrl } from "@/lib/api";
 import { formatINR, riskBadgeStyles } from "@/lib/utils";
 import type { ApprovalRecord, DuplicateGroup, PropertyListing } from "@/types";
@@ -14,6 +15,7 @@ export default function AnalysisPage() {
   const [listings, setListings] = useState<PropertyListing[]>([]);
   const [dupGroups, setDupGroups] = useState<DuplicateGroup[]>([]);
   const [approvals, setApprovals] = useState<ApprovalRecord[]>([]);
+  const [draftEdits, setDraftEdits] = useState<Record<number, string>>({});
   const [loading, setLoading] = useState(true);
   const [approvalFeedback, setApprovalFeedback] = useState<string | null>(null);
 
@@ -27,6 +29,8 @@ export default function AnalysisPage() {
       setListings(listRes.listings);
       setDupGroups(listRes.duplicate_groups);
       setApprovals(apprRes.approvals);
+    } catch (err) {
+      setApprovalFeedback(err instanceof Error ? err.message : "Failed to load diagnostics.");
     } finally {
       setLoading(false);
     }
@@ -45,6 +49,10 @@ export default function AnalysisPage() {
           setDupGroups(listRes.duplicate_groups);
           setApprovals(apprRes.approvals);
         }
+      } catch (err) {
+        if (!cancelled) {
+          setApprovalFeedback(err instanceof Error ? err.message : "Failed to load diagnostics.");
+        }
       } finally {
         if (!cancelled) setLoading(false);
       }
@@ -54,30 +62,36 @@ export default function AnalysisPage() {
     };
   }, []);
 
-  const decideApproval = async (id: number, decision: "approved" | "rejected") => {
-    const res = await apiFetch<{
-      id: number;
-      decision: string;
-      delivery?: { status?: string; detail?: string; channel?: string } | null;
-    }>("/api/approvals", {
-      method: "POST",
-      body: JSON.stringify({
-        approval_id: id,
-        decision,
-        reviewer_note:
-          decision === "rejected"
-            ? "Tenant blocked unverified action."
-            : "Tenant explicitly reviewed and approved.",
-      }),
-    });
-    if (res.delivery) {
-      setApprovalFeedback(
-        `Approval #${id} (${res.delivery.channel || "message"}): ${res.delivery.status || "processed"} — ${res.delivery.detail || ""}`
-      );
-    } else {
-      setApprovalFeedback(`Recorded decision '${res.decision}' for Approval #${id}.`);
+  const decideApproval = async (a: ApprovalRecord, decision: "approved" | "rejected") => {
+    try {
+      const edited = draftEdits[a.id] ?? (typeof a.payload?.draft_reply === "string" ? a.payload.draft_reply : undefined);
+      const res = await apiFetch<{
+        id: number;
+        decision: string;
+        delivery?: { status?: string; detail?: string; channel?: string } | null;
+      }>("/api/approvals", {
+        method: "POST",
+        body: JSON.stringify({
+          approval_id: a.id,
+          decision,
+          edited_text: decision === "approved" ? edited : undefined,
+          reviewer_note:
+            decision === "rejected"
+              ? "Tenant blocked unverified action."
+              : "Tenant explicitly reviewed and approved.",
+        }),
+      });
+      if (res.delivery) {
+        setApprovalFeedback(
+          `Approval #${a.id} (${res.delivery.channel || "message"}): ${res.delivery.status || "processed"} — ${res.delivery.detail || ""}`
+        );
+      } else {
+        setApprovalFeedback(`Recorded decision '${res.decision}' for Approval #${a.id}.`);
+      }
+      await loadData();
+    } catch (err) {
+      setApprovalFeedback(err instanceof Error ? err.message : "Approval update failed.");
     }
-    await loadData();
   };
 
   const byCode = Object.fromEntries(listings.map((l) => [l.code, l]));
@@ -143,6 +157,19 @@ export default function AnalysisPage() {
                     ))}
                   </ul>
                 )}
+                {typeof a.payload?.draft_reply === "string" && a.decision === "pending" && (
+                  <div className="pt-2">
+                    <label className="text-[11px] font-medium text-slate-600">
+                      Editable Outbound Message Draft:
+                    </label>
+                    <Textarea
+                      value={draftEdits[a.id] ?? a.payload.draft_reply}
+                      onChange={(e) => setDraftEdits((prev) => ({ ...prev, [a.id]: e.target.value }))}
+                      rows={3}
+                      className="mt-1 text-xs bg-white"
+                    />
+                  </div>
+                )}
               </div>
 
               {a.decision === "pending" ? (
@@ -150,7 +177,7 @@ export default function AnalysisPage() {
                   <Button
                     size="sm"
                     variant="destructive"
-                    onClick={() => decideApproval(a.id, "rejected")}
+                    onClick={() => decideApproval(a, "rejected")}
                   >
                     <XCircle className="h-4 w-4" />
                     Reject / Block
@@ -158,10 +185,10 @@ export default function AnalysisPage() {
                   <Button
                     size="sm"
                     variant="outline"
-                    onClick={() => decideApproval(a.id, "approved")}
+                    onClick={() => decideApproval(a, "approved")}
                   >
                     <CheckCircle2 className="h-4 w-4" />
-                    Mark Verified
+                    {a.action_type === "send_broker_message" ? "Approve & Send" : "Mark Verified"}
                   </Button>
                 </div>
               ) : (

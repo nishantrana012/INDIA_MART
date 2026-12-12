@@ -16,6 +16,11 @@
     "budget": "ಬಜೆಟ್",
     "talkToHuman": "ತಜ್ಞರೊಂದಿಗೆ ಮಾತನಾಡಿ",
     "helpful": "ಸಹಾಯಕ",
-    "notHelpful": "ಸಹಾಯಕವಲ್ಲ"
+    "notHelpful": "ಸಹಾಯಕವಲ್ಲ",
+    "platformTagline": "ಬಾಡಿಗೆದಾರರ ಸ್ಥಳಾಂತರ ವೇದಿಕೆ",
+    "uiLanguage": "ಭಾಷೆ",
+    "preferences": "ಆದ್ಯತೆಗಳು ಮತ್ತು ಕಚೇರಿ ಪಿನ್",
+    "daysLeft": "ದಿನ ಬಾಕಿ",
+    "verifyingSession": "ನಿಮ್ಮ FlatHunt AI ಸೆಶನ್ ಪರಿಶೀಲಿಸಲಾಗುತ್ತಿದೆ..."
   }
 }
