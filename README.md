@@ -96,5 +96,3 @@ cd eve && npm run typecheck && npm run build
 - **Eve Runtime:** Build `eve/Dockerfile` pointing `FLATHUNT_API_URL` to your deployed backend.
 
 See [`docs/RUNBOOK.md`](docs/RUNBOOK.md) for key rotation, quota alerts, backup/restore drills, and incident response, and [`docs/CHANGES.md`](docs/CHANGES.md) for issue-to-commit traceability.
-# INDIA_MART
-# INDIA_MART
