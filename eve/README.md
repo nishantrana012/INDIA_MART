@@ -98,11 +98,3 @@ npm run eval
 > - **Staggered Flatmate Cashflow:** Expect **₹1,62,000+ upfront** in Month 1 alone (rent + 5-month deposit + unspecified maintenance) before your friend joins in Month 2, after which your recurring split drops to ~₹13,500/month + half of maintenance.
 
 ---
-
-## Packaging for Submission (`.zip`)
-
-When creating the submission `.zip` of `eve/`, exclude generated/local folders:
-- `node_modules/`
-- `.eve/`
-- `.output/`
-- `.env.local`
